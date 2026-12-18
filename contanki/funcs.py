@@ -31,7 +31,8 @@ try:
 except ImportError:
     is_win = False
 
-from .utils import State, dbg
+from .utils import State
+from .pointer import active_webview, is_wayland, wayland_pointer
 
 from aqt import mw as _mw
 
@@ -87,12 +88,10 @@ def get_state() -> State:
     if (window := focus.objectName()) == "MainWindow":
         state = mw.state
         return mw.reviewer.state if state == "review" else state  # type: ignore
-    elif window == "Preferences":
-        return "dialog"
     elif window == "Contanki Options":
         return "config"
     else:
-        return "NoFocus"
+        return "dialog"
 
 
 def for_states(states: list[State]) -> Callable:
@@ -174,9 +173,18 @@ def key_press(key: Qt.Key, mod=NoMod) -> None:
     QCoreApplication.sendEvent(mw.app.focusObject(), QKE(QKE.Type.KeyRelease, key, mod))
 
 
+def focus_main_window() -> None:
+    """Tries to bring the main Anki window to the front."""
+    mw.activateWindow()
+    mw.raise_()
+    mw.web.setFocus()
+
+
 def select() -> None:
     """Clicks the selected webview UI element"""
-    mw.web.eval("document.activeElement.click()")
+    view = active_webview()
+    if view is not None:
+        view.eval("document.activeElement.click()")
 
 
 def tab(value: float = 1) -> None:
@@ -198,7 +206,10 @@ def scroll_build() -> Callable[[float, float], None]:
     def _scroll(x: float, y: float) -> None:  # pylint: disable=invalid-name
         if abs(x) + abs(y) < deadzone:
             return
-        mw.web.eval(f"window.scrollBy({quad_curve(x*speed)}, {quad_curve(y*speed)})")
+        dx, dy = quad_curve(x * speed), quad_curve(y * speed)
+        view = active_webview()
+        if view is not None:
+            view.page().runJavaScript(f"window.scrollBy({dx}, {dy})")
 
     return _scroll
 
@@ -212,7 +223,15 @@ def move_mouse_build() -> Callable[[float, float], None]:
     speed = config["Cursor Speed"] / 2
     accel = config["Cursor Acceleration"] / 5
     deadzone = config["Stick Deadzone"] / 100
-    multiple_screens = dbg("Multiple screens", len(mw.app.screens()) > 1)
+    multiple_screens = len(mw.app.screens()) > 1
+
+    if is_wayland():
+        pointer = wayland_pointer()
+
+        def move_mouse_wayland(move_x: float, move_y: float) -> None:
+            pointer.move(move_x, move_y, speed, accel, deadzone)
+
+        return move_mouse_wayland
 
     def move_mouse(move_x: float, move_y: float) -> None:
         if abs(move_x) + abs(move_y) < deadzone:
@@ -253,10 +272,13 @@ def move_mouse_build() -> Callable[[float, float], None]:
 
 def hide_cursor() -> None:
     """Moves the cursor to the bottom left of the screen."""
+    if is_wayland():
+        wayland_pointer().hide()
+        return
     screen = mw.screen()
     assert screen is not None
-    size = screen.geometry()
-    mw.cursor().setPos(QPoint(size.width(), size.height()))  # type: ignore
+    geom = screen.geometry()
+    mw.cursor().setPos(QPoint(geom.x(), geom.y() + geom.height() - 1))  # type: ignore
 
 
 def _click(button=LeftButton, mod=NoMod, release=False) -> None:
@@ -285,11 +307,17 @@ def _click(button=LeftButton, mod=NoMod, release=False) -> None:
 
 def click(button=LeftButton, mod=NoMod) -> None:
     """Simulates a mouse click."""
+    if is_wayland():
+        wayland_pointer().click(button, mod, False)
+        return
     _click(button, mod)
 
 
 def click_release(button=LeftButton, mod=NoMod) -> None:
     """Simulates a mouse click release."""
+    if is_wayland():
+        wayland_pointer().click(button, mod, True)
+        return
     _click(button, mod, True)
 
 
@@ -375,28 +403,40 @@ def redo():
         tooltip("Nothing to redo")
 
 
-# FIXME: this is terrible, find a better way
 def change_volume(direction=True):
-    """Changes the volume by a small amount. Only works on Mac"""
+    """Changes the system volume by a small amount."""
+    step = 5 if direction else -5
     if is_mac:
         current_volume = re.search(
             r"volume:(\d\d)",
             subprocess.run(
-                'osascript -e "get volume settings"',
-                shell=True,
+                ["osascript", "-e", "get volume settings"],
                 capture_output=True,
                 text=True,
                 check=False,
             ).stdout,
         )
         if current_volume:
-            current_volume = int(current_volume.group(1)) / 14
-            current_volume += -0.5 + int(direction)
-            subprocess.run(
-                f'osascript -e "set volume {current_volume}"',
-                shell=True,
-                check=False,
-            )
+            volume = int(current_volume.group(1)) / 14
+            volume += -0.5 + int(direction)
+            subprocess.run(["osascript", "-e", f"set volume {volume}"], check=False)
+    elif is_win:
+        return
+    else:
+        for cmd in (
+            [
+                "wpctl",
+                "set-volume",
+                "@DEFAULT_AUDIO_SINK@",
+                f"{step}%+" if direction else f"{-step}%-",
+            ],
+            ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{step}%"],
+        ):
+            try:
+                if subprocess.run(cmd, capture_output=True, check=True).returncode == 0:
+                    return
+            except (FileNotFoundError, subprocess.CalledProcessError):
+                continue
 
 
 ### Review
@@ -414,7 +454,7 @@ def build_cycle_flag() -> Callable:
         card = mw.reviewer.card
         if card is None:
             return
-        flag = card.flags
+        flag = card.user_flag()
         new_flag = flags[(flags.index(flag) + 1) % len(flags)] if flag in flags else 0
         mw.reviewer.setFlag(new_flag)
 
@@ -477,31 +517,27 @@ def _choose_deck(c_deck_input: DeckId | str, direction: bool, due: bool) -> None
     decks, dues = _build_deck_list()
     len_decks = len(decks)
 
-    if not len_decks or due and not any(dues):
+    if not len_decks:
+        return
+    candidates = [i for i in range(len_decks) if dues[i]] if due else list(range(len_decks))
+    if not candidates:
         return
 
-    c_deck_index = decks.index(c_deck) if c_deck in decks else -direction
-    if c_deck == decks[-1]:
-        c_deck_index = -1
-
-    c_deck_index += 1 if direction else -1
-    while due and not dues[c_deck_index]:
-        c_deck_index += 1 if direction else -1
-        if c_deck_index == len_decks:
-            c_deck_index = -1
-        if decks[c_deck_index] == 1:
-            c_deck_index += 1 if direction else -1
-
-    if len_decks == 1:
-        c_deck_index = 0
+    if c_deck in decks and decks.index(c_deck) in candidates:
+        current = candidates.index(decks.index(c_deck))
+        target = candidates[(current + (1 if direction else -1)) % len(candidates)]
+    elif direction:
+        target = candidates[0]
+    else:
+        target = candidates[-1]
 
     if mw.state == "deckBrowser":
-        _select_deck(decks[c_deck_index])
+        _select_deck(decks[target])
     else:
         col = mw.col
         if col is None:
             return
-        col.decks.select(decks[c_deck_index])
+        col.decks.select(decks[target])
         mw.moveToState("overview")
 
 
@@ -530,7 +566,7 @@ def collapse_deck() -> None:
     )
 
 
-DEBUG_STRING = """See the <a href="https://ankiweb.net/shared/info/1898790263">add-on page</a> for some tips on using Contanki. If you're having trouble or have found a bug you can post on the <a href="https://forums.ankiweb.net/t/contanki-official-support-thread/">official support thread</a> or the <a href="https://github.com/roxgib/anki-contanki/issues">GitHub issue tracker</a>. <br><br>Please copy and paste the following information into your post:<br><br>"""  # pylint: disable=line-too-long
+DEBUG_STRING = """Contanki controller diagnostics. Please include the following information when reporting an issue: <a href="https://github.com/damszewdev/anki-contanki/issues">https://github.com/damszewdev/anki-contanki/issues</a>.<br><br>Please copy and paste the following information:<br><br>"""  # pylint: disable=line-too-long
 
 
 def get_debug_str() -> str:

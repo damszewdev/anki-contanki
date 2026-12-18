@@ -159,79 +159,93 @@ def test_profile_is_valid():
     assert not profile_is_valid("test2")
     delete_profile("test")
 
-toml = """\
-# Contanki Profile
-name = "8BitDo Pro"
-size = [17, 4]
-controller = "8BitDo Pro"
-
-[quick_select]
-"Select with Stick" = true
-"Select with D-Pad" = true
-"Do Action on Release" = true
-"Do Action on Stick Press" = true
-"Do Action on Stick Flick" = false
-
-[quick_select.actions]
-deckBrowser = []
-overview = []
-review = ["Suspend Card", "Suspend Note", "Bury Card", "Bury Note", "Card Info"]
-
-[invert_axis]
-0 = false
-1 = true
-2 = false
-3 = false
-
-[axes_bindings]
-0 = "Buttons"
-1 = "Scroll Vertical"
-2 = "Cursor Horizontal"
-3 = "Cursor Vertical"
-
-[bindings]
-[bindings.all]
-0 = "Enter"
-4 = "Undo"
-7 = "Toggle Quick Select"
-
-[bindings.review]
-0 = "Enter"
-8 = "Card Info"
-13 = "Replay Audio"
-14 = "Flag"
-15 = "Mark Note"
-
-[bindings.question]
-0 = "Flip Card"
-
-[bindings.answer]
-0 = "Good"
-1 = "Again"
-2 = "Hard"
-3 = "Easy"
-
-[bindings.deckBrowser]
-0 = "Select"
-1 = "Expand/Collapse"
-2 = "Open Browser"
-
-[bindings.overview]
-0 = "Select"
-1 = "Rebuild"
-
-[bindings.dialog]
-0 = "Select"
-4 = "Escape"
-"""
 
 @test
-def test_profile_to_from_toml():
-    profile = Profile.from_toml(toml)
+def test_profile_bindings_inheritance_and_axes():
+    profile = get_profile("Standard Gamepad (17 Buttons 4 Axes)")
     assert profile is not None
-    assert profile.name == "8BitDo Pro"
-    assert profile.len_buttons == 17
-    assert profile.len_axes == 4
-    assert profile.controller == Controller("8BitDo Pro")
-    assert profile.get("all", 0) == "Enter"
-    assert profile.to_toml() == toml
+    assert profile.get("review", 0) == "Enter"
+    assert profile.get("question", 0) == "Flip Card"
+    assert profile.get("deckBrowser", 0) == "Select"
+    inherited = profile.get_inherited_bindings()
+    assert inherited["deckBrowser"][0] == "Select"
+    assert inherited["review"][0] == "Enter"
+    profile_copy = profile.copy()
+    profile_copy.update_binding("all", 6, "Sync")
+    profile_copy.update_binding("deckBrowser", 6, "Expand/Collapse")
+    assert profile_copy.get("deckBrowser", 6) == "Expand/Collapse"
+    assert profile_copy.get("overview", 6) == "Sync"
+    profile_copy.remove_binding("deckBrowser", 6)
+    assert profile_copy.get("deckBrowser", 6) == "Sync"
+    profile_copy.axes_bindings[2] = "Cursor Horizontal"
+    profile_copy.invert_axis[2] = True
+    reloaded = Profile.from_json(profile_copy.to_json())
+    assert reloaded is not None
+    assert reloaded.axes_bindings[2] == "Cursor Horizontal"
+    assert reloaded.invert_axis[2] is True
+    try:
+        profile_copy.update_binding("bogus", 0, "Sync")  # type: ignore[arg-type]
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid state should raise ValueError")
+
+
+@test
+def test_profile_validation_rejects_broken_profiles():
+    assert not profile_is_valid(None)
+    assert not profile_is_valid("does-not-exist")
+    assert Profile.from_json("{not json}") is None
+    assert Profile.from_json("{}") is None
+
+
+@test
+def test_generic_profile_creation_and_resize():
+    with open(join(user_files_path, "controllers"), "r", encoding="utf8") as file:
+        controllers = file.read()
+    raw_name = "Generic Gamepad Raw (12 Buttons 4 Axes)"
+    std_name = "Generic Gamepad (17 Buttons 4 Axes)"
+    try:
+        profile_name = find_profile(raw_name, 12, 4)
+        assert profile_name == raw_name
+        profile = get_profile(profile_name)
+        assert profile is not None
+        assert profile.len_buttons == 12
+        assert profile.len_axes == 4
+        assert profile.controller.name == raw_name
+        assert profile.controller.buttons[0] == "Button 0"
+        assert set(profile.axes_bindings) == {0, 1, 2, 3}
+        assert all(not (isinstance(k, tuple) and k[1] < 100 and k[1] >= 12) for k in profile.bindings)
+        assert profile_is_valid(profile)
+
+        std = find_profile(std_name, 17, 4)
+        assert std == std_name
+        std_profile = get_profile(std)
+        assert std_profile is not None
+        assert std_profile.controller.name == std_name
+        assert std_profile.controller.get_dpad_buttons() == (12, 13, 14, 15)
+        assert std_profile.axes_bindings[2] == "Cursor Horizontal"
+        # A second lookup reuses the assigned profile.
+        assert find_profile(raw_name, 12, 4) == raw_name
+    finally:
+        delete_profile(raw_name)
+        delete_profile(std_name)
+        with open(join(user_files_path, "controllers"), "w", encoding="utf8") as file:
+            file.write(controllers)
+
+
+@test
+def test_profile_list_roundtrip():
+    profile = get_profile("Standard Gamepad (17 Buttons 4 Axes)")
+    assert profile is not None
+    temp_name = "contanki-test-profile"
+    try:
+        profile.name = temp_name
+        profile.save()
+        assert temp_name in get_profile_list(defaults=False)
+        assert profile_is_valid(temp_name)
+        loaded = get_profile(temp_name)
+        assert loaded is not None
+        assert loaded.name == temp_name
+    finally:
+        delete_profile(temp_name)

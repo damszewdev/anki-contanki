@@ -9,9 +9,8 @@ import json
 from functools import partial
 from typing import Any, Callable, Iterable, Type
 
-import requests
 
-from aqt import QIcon, QScrollArea, qconnect
+from aqt import QIcon, qconnect
 from aqt.qt import QTableWidget, QTableWidgetItem, QComboBox, QFormLayout, QHeaderView
 from aqt.qt import (
     QDialog,
@@ -35,7 +34,7 @@ from aqt.qt import (
     QTextEdit,
 )
 from aqt.theme import theme_manager
-from aqt.utils import showInfo, getText, askUser
+from aqt.utils import showInfo, getText
 from aqt import mw as _mw
 
 from .controller import get_updated_controller_list, Controller, DEFAULT_CONTROLLERS
@@ -238,7 +237,7 @@ class OptionsPage(QWidget):
         self._parent = parent
         self.get_profile = parent.get_profile
         self.reload = parent.reload
-        layout = QGridLayout(parent)
+        layout = QGridLayout(self)
         self.options: dict[str, Any] = dict()
         config = get_config()
         assert config is not None
@@ -256,7 +255,7 @@ class OptionsPage(QWidget):
 
         # Main Options
         form = QGroupBox("Options", self)
-        form_layout = QFormLayout(self)
+        form_layout = QFormLayout(form)
         for key, value in self.config.items():
             if isinstance(value, bool):
                 widget: QCheckBox | QSpinBox = QCheckBox(self)
@@ -365,8 +364,12 @@ class OptionsPage(QWidget):
 
         def controller_selection(self) -> QComboBox:
             controller_combo = QComboBox(self)
-            controller_combo.addItems(get_updated_controller_list())
-            controller_combo.setCurrentText(self.profile.controller.name)
+            controllers = get_updated_controller_list()
+            current = self.profile.controller.name
+            if current not in controllers:
+                controllers.append(current)
+            controller_combo.addItems(controllers)
+            controller_combo.setCurrentText(current)
             qconnect(controller_combo.currentTextChanged, self.update_controller)
             return controller_combo
 
@@ -400,7 +403,6 @@ class OptionsPage(QWidget):
                 return
             self.to_delete.append(self.profile.name)
             index = self.profile_combo.currentIndex()
-            print(index)
             del self.profiles[index]
             self.profile_combo.removeItem(index)
 
@@ -454,11 +456,11 @@ class OptionsPage(QWidget):
 
         def update_controller(self, controller: str) -> None:
             """Updates the dialog to reflect the chosen controller."""
-            if isinstance(controller, str):
-                if controller in get_updated_controller_list():
-                    self.profile.controller = Controller(controller)
-            else:
+            try:
+                self.profile.controller = Controller(controller)
+            except ValueError:
                 dbg(f"Controller {controller} not found.")
+                return
             self.reload()
 
         def change_profile(self, index: int) -> None:
@@ -611,7 +613,6 @@ class OptionsPage(QWidget):
 
         def update_flags(self):
             """Update the config with the selected flags."""
-            print(self.get())
             self.config["Flags"] = self.get()
 
         def get(self) -> list[int]:
@@ -636,6 +637,16 @@ class OptionsPage(QWidget):
             self.dropdowns: list[QComboBox] = list()
             self.update_controls_page = parent.update_controls_page
             self.setAlignment(Alignment.AlignTop)
+            self._layout = QFormLayout(self)
+            self._layout.setFormAlignment(Alignment.AlignVCenter)
+            self._layout.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+            )
+            self._layout.setLabelAlignment(
+                Alignment.AlignRight | Alignment.AlignVCenter
+            )
+            self._layout.setSizeConstraint(QFormLayout.SizeConstraint.SetFixedSize)
+            self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
             self.setup()
 
         def update_binding(self, axis: int, role: str) -> None:
@@ -649,12 +660,10 @@ class OptionsPage(QWidget):
 
         def setup(self) -> None:
             """Refresh for the current controller."""
-            layout = QFormLayout(self)
-            layout.setFormAlignment(Alignment.AlignVCenter)
-            layout.setFieldGrowthPolicy(
-                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
-            )
-            layout.setLabelAlignment(Alignment.AlignRight | Alignment.AlignVCenter)
+            while self._layout.count():
+                item = self._layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
             self.dropdowns.clear()
             profile = self.get_profile()
             for axis, name in profile.controller.axes.items():
@@ -684,13 +693,8 @@ class OptionsPage(QWidget):
                 sublayout.addWidget(dropdown)
                 sublayout.addWidget(invert)
                 sublayout.setSpacing(3)
-                layout.addRow(label, sublayout)
+                self._layout.addRow(label, sublayout)
                 self.dropdowns.append(dropdown)
-            layout.setSizeConstraint(QFormLayout.SizeConstraint.SetFixedSize)
-            self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
-            _temp = QWidget()
-            _temp.setLayout(self.layout())
-            self.setLayout(layout)
 
         def __getitem__(self, item: int) -> str:
             return self.dropdowns[item].currentText()
@@ -702,47 +706,50 @@ class OptionsPage(QWidget):
             super().__init__("Quick Select", parent)
             self.get_profile = parent.get_profile
             self.config = parent.config
-            self._parent = parent
+            self._layout = QFormLayout(self)
+            self._checkboxes: dict[str, QCheckBox] = {}
             self.setup()
 
         def setup(self) -> None:
             """Setup the Quick Select settings."""
-            layout = QFormLayout(self._parent)
-            for option, value in self.get_profile().quick_select.items():
+            while self._layout.count():
+                item = self._layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            self._checkboxes.clear()
+            profile = self.get_profile()
+            for option, value in profile.quick_select.items():
                 if option == "actions":
                     continue
-                checkbox = QCheckBox(self._parent)
+                checkbox = QCheckBox(self)
                 checkbox.setChecked(value)
                 qconnect(checkbox.stateChanged, partial(self.update_option, option))
-                layout.addRow(option, checkbox)
+                self._layout.addRow(option, checkbox)
                 if (
                     option == "Select with Stick"
-                    and not self.get_profile().controller.has_stick
+                    and not profile.controller.has_stick
                 ) or (
                     option == "Select with D-Pad"
-                    and not self.get_profile().controller.has_dpad
+                    and not profile.controller.has_dpad
                 ):
                     checkbox.setChecked(False)
                     checkbox.setEnabled(False)
-            widget = QWidget()
-            if self.layout():
-                widget.setLayout(self.layout())
-            self.setLayout(layout)
+                self._checkboxes[option] = checkbox
 
         def update_option(self, option: str, value: bool) -> None:
             """Update the given option."""
-            self.get_profile().quick_select[option] = value
+            self.get_profile().quick_select[option] = bool(value)
 
 
 class ControlsPage(QTabWidget):
     """A widget allowing the user to modify the bindings."""
 
     style_sheet = "QTabWidget::pane { border: 0px; }"
-    tabs: dict[str, ControlsPage.ControlsTab | ControlsPage.QuickSelectActions] = dict()
-    combos: dict[State, dict[int, QComboBox]] = dict()
 
     def __init__(self, parent: ContankiConfig) -> None:
         super().__init__(parent)
+        self.tabs: dict[str, Any] = dict()
+        self.combos: dict[State, dict[int, QComboBox]] = dict()
         self.setStyleSheet(self.style_sheet)
         self._parent = parent
         self.get_profile = parent.get_profile
@@ -832,8 +839,12 @@ class ControlsPage(QTabWidget):
                 layout.addWidget(icon, row, col)
                 col += 1
                 combo = QComboBox()
-                combo.addItems(sorted(STATE_ACTIONS[state]) + parent.custom_actions)
-                combo.setCurrentText(parent.get_profile().bindings[(state, index)])
+                choices = sorted(STATE_ACTIONS[state]) + parent.custom_actions
+                current = parent.get_profile().bindings[(state, index)]
+                if current and current not in choices:
+                    choices.append(current)
+                combo.addItems(choices)
+                combo.setCurrentText(current)
                 combo.setMaximumWidth(170)
                 combo.setFixedHeight(30)
                 qconnect(
@@ -881,12 +892,11 @@ class ControlsPage(QTabWidget):
             else:
                 self.hide()
 
-            layout = QGridLayout(self)
+            layout = QGridLayout(group)
             for i, action_check in enumerate(combos):
                 layout.addWidget(
                     action_check, i // self.column_count, i % self.column_count
                 )
-            group.setLayout(layout)
             return group
 
         def on_change(self, action: str, state: State, checked: bool) -> None:
@@ -919,10 +929,9 @@ class ControllerPage(QWidget):
         layout = QGridLayout(self)
         self.init_top_bar(layout)
         self.fill_grid(layout)
-        self.setLayout(layout)
 
     def init_top_bar(self, page_layout: QGridLayout):
-        layout = QHBoxLayout(self)
+        layout = QHBoxLayout()
         controller_name = self.controller.name
         if controller_name in DEFAULT_CONTROLLERS:
             controller_name += " (Custom)"
@@ -986,25 +995,12 @@ class ControllerPage(QWidget):
         with open(dbg(self.path), "w", encoding="utf8") as file:
             file.write(self.controller.to_json())
         self._parent._profile.controller = self.controller
-        if askUser(
-            "Would you be willing to share your controller configuration with the developer? "
-            "This makes it easier to support this controller out of the box.",
-            parent=self,
-            title="Contanki",
-        ):
-            requests.post(
-                "https://sambradshaw.dev/api",
-                json={
-                    "controller": self.controller.to_json(),
-                    "controller_id": self._parent.contanki.controller_id,
-                    "info": self._parent.contanki.debug_info,
-                },
-            )
         self._parent.reload()
 
     def delete(self):
         """Delete the current controller."""
-        os.remove(self.path)
+        if os.path.exists(self.path):
+            os.remove(self.path)
         self._parent.reload()
 
     @property

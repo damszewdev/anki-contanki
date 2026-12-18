@@ -147,3 +147,10 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+
+# Fork dev artifacts
+contanki/meta.json
+contanki/user_files/profiles/*
+!contanki/user_files/profiles/placeholder
+contanki/user_files/custom_controllers/*.json

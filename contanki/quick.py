@@ -4,14 +4,14 @@ Quick select menu.
 
 from __future__ import annotations
 
-from math import atan, sin, cos, pi, tau, sqrt
+from copy import deepcopy
+from math import atan, cos, sin, pi, tau
 from typing import Any
 
 from aqt.theme import theme_manager
 from aqt.qt import Qt, QLabel, QRect, QPoint, QSize, QFont
 from aqt import mw as _mw
 
-from .funcs import get_config
 from .utils import State
 from .icons import get_button_icon
 from .actions import button_actions
@@ -68,32 +68,32 @@ class QuickSelectMenu:
             "overview": [],
         },
     }
-    buttons: dict[str, list[QuickSelectButton]] = {
-        "review": [],
-        "deckBrowser": [],
-        "overview}": [],
-    }
-    positions: dict[str, list[tuple[float, float]]] = {
-        "review": [],
-        "deckBrowser": [],
-        "overview}": [],
-    }
-    CENTRE_SIZE = 150
     centre = QLabel(mw)
     centre.setAlignment(Qt.AlignmentFlag.AlignCenter)
     centre.hide()
-    config = get_config()
-    countdown = -1
-    is_shown = False
-    current_action = ""
-    dpad_pressed = False
     activation_distance = 0.75
 
     def __init__(self, contanki, settings: dict[str, Any]):
         self.is_active = contanki is not None
         self.contanki = contanki
-        self.settings.update(settings)
-
+        self.is_shown = False
+        self.current_action = ""
+        self.dpad_pressed = False
+        self.settings = deepcopy(self.settings)
+        self.settings.update(deepcopy(settings))
+        self.settings["actions"].setdefault("review", [])
+        self.settings["actions"].setdefault("deckBrowser", [])
+        self.settings["actions"].setdefault("overview", [])
+        self.buttons: dict[str, list[QuickSelectButton]] = {
+            "review": [],
+            "deckBrowser": [],
+            "overview": [],
+        }
+        self.positions: dict[str, list[tuple[float, float]]] = {
+            "review": [],
+            "deckBrowser": [],
+            "overview": [],
+        }
         self.actions: dict[str, list[str]] = self.settings["actions"]  # type: ignore
         for state in ("review", "deckBrowser", "overview"):
             self.actions[state] = self.actions[state][:8]  # Maximum of 8 actions
@@ -136,22 +136,12 @@ class QuickSelectMenu:
 
         distances = list()
         for action, angle in zip(actions, angles):
-            height, width = self.get_size(action)
-            x, y = self.get_cart(angle, 1)
-            x, y = abs(x), abs(y)
-            distances.append(
-                50
-                # + width * int(y) / 2
-                # + height * int(x) / 2
-                + (60 if len(actions) > 4 else 40)
-            )
-        print(list(zip(angles, distances)))
-
+            distances.append(50 + (60 if len(actions) > 4 else 40))
         return list(zip(angles, distances))
 
     def get_geometry(self, state: State) -> list[QPoint]:
         """Get the geometry of the quick select menu."""
-        x, y = mw.geometry().width() // 2, mw.geometry().height() - 200
+        x, y = mw.width() // 2, mw.height() - 200
         return [
             QPoint(*self.get_cart(angle, radius, x, y))
             for angle, radius in self.positions[state]
@@ -190,7 +180,7 @@ class QuickSelectMenu:
 
     def place_centre(self):
         """Place the centre icon."""
-        x, y = mw.geometry().width() // 2 - 75, mw.geometry().height() - 275
+        x, y = mw.width() // 2 - 75, mw.height() - 275
         self.centre.setGeometry(QRect(x, y, 150, 150))
         self.centre.show()
 

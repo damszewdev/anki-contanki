@@ -15,6 +15,7 @@ except ImportError:
     is_mac = False
 
 from .funcs import (
+    focus_main_window,
     undo,
     redo,
     back,
@@ -45,7 +46,10 @@ from .funcs import (
 )
 
 assert mw is not None
-SCROLL_FACTOR = 50 if is_mac else 5
+
+
+def _smooth_scroll(direction: bool, scroll: bool) -> None:
+    mw.contanki.smooth_scroll(direction, scroll)  # type: ignore[attr-defined]
 
 
 def check_filter(func: Callable) -> Callable:
@@ -103,8 +107,10 @@ button_actions: dict[str, Callable[[], Any]] = {
     "Down":                     partial(key_press, Qt.Key.Key_Down),
     "Up by 10":                 partial(key_press, Qt.Key.Key_Up, Ctrl),
     "Down by 10":               partial(key_press, Qt.Key.Key_Down, Ctrl),
-    "Scroll Up":                partial(scroll_build(), 0, -SCROLL_FACTOR),
-    "Scroll Down":              partial(scroll_build(), 0, SCROLL_FACTOR),
+    "Scroll Up":                partial(scroll_build(), 0, -2),
+    "Scroll Down":              partial(scroll_build(), 0, 2),
+    "Scroll Up Smooth":         partial(_smooth_scroll, True, True),
+    "Scroll Down Smooth":       partial(_smooth_scroll, False, True),
     "Options":                  on_options,
     "Zoom In":                  zoom_in,
     "Zoom Out":                 zoom_out,
@@ -117,6 +123,9 @@ button_actions: dict[str, Callable[[], Any]] = {
     "Previous Due Deck":        partial(choose_deck, False, True),
     "Expand/Collapse":          collapse_deck,
     "Filter Deck":              mw.onCram,
+    "Filter":                   mw.onCram,
+    "Statistics":               mw.onStats,
+    "Focus Main Window":        focus_main_window,
     "Check Database":           mw.onCheckDB,
     "Check Media":              mw.on_check_media_db,
     "Empty Cards":              mw.onEmptyCards,
@@ -169,6 +178,8 @@ release_actions: dict[str, Callable[[], Any]] = {
     "Down by 10": _pass,
     "Scroll Up": _pass,
     "Scroll Down": _pass,
+    "Scroll Up Smooth": partial(_smooth_scroll, True, False),
+    "Scroll Down Smooth": partial(_smooth_scroll, False, False),
     "Next Deck": _pass,
     "Previous Deck": _pass,
     "Next Due Deck": _pass,
@@ -178,12 +189,8 @@ release_actions: dict[str, Callable[[], Any]] = {
 def update_actions():
     """Update funcs to account for config changes."""
     button_actions["Flag"] = build_cycle_flag()
-    button_actions["Scroll Up"] = partial(scroll_build(), 0, -SCROLL_FACTOR)
-    button_actions["Scroll Down"] = partial(scroll_build(), 0, SCROLL_FACTOR)
-    button_actions["Scroll Up Smooth"] = partial(mw.contanki.smooth_scroll, True, True)  # type: ignore
-    button_actions["Scroll Down Smooth"] = partial(mw.contanki.smooth_scroll, False, True)  # type: ignore
-    release_actions["Scroll Up Smooth"] = partial(mw.contanki.smooth_scroll, True, False)  # type: ignore
-    release_actions["Scroll Down Smooth"] = partial(mw.contanki.smooth_scroll, False, False)  # type: ignore
+    button_actions["Scroll Up"] = partial(scroll_build(), 0, -2)
+    button_actions["Scroll Down"] = partial(scroll_build(), 0, 2)
 
 COMMON_ACTIONS = [
     "Undo",             "Redo",             "Hide Cursor",      "Sync",
@@ -226,7 +233,8 @@ STATE_ACTIONS = {
     "overview": [
         "",                     "Next Deck",            "Previous Deck",
         "Next Due Deck",        "Previous Due Deck",    "Empty",
-        "Rebuild",              *COMMON_ACTIONS,        *UI_ACTIONS,
+        "Rebuild",              "Filter Deck",          *COMMON_ACTIONS,
+        *UI_ACTIONS,
     ],
 
     "dialog": [

@@ -1,5 +1,19 @@
 let polling, connected_index, indices, ready, mock_index;
+
 initialise();
+
+function send_message(message) {
+   bridgeCommand(`contanki::message::${message}`);
+}
+
+function get_gamepads() {
+   try {
+      return window.navigator.getGamepads();
+   } catch (err) {
+      send_message(`Controller API error: ${err}`);
+      return [];
+   }
+}
 
 function initialise() {
    if (ready) {
@@ -15,85 +29,108 @@ function initialise() {
    window.addEventListener("gamepadconnected", on_controller_connect);
    window.addEventListener("gamepaddisconnected", on_controller_disconnect);
    ready = true;
-   mock = false;
+   setTimeout(scan_controllers, 500);
 }
 
-function on_controller_connect() {
-   let controllers = window.navigator.getGamepads();
+function scan_controllers(event) {
+   if (connected_index != null) {
+      return;
+   }
+   const controllers = get_gamepads();
+   for (let i = 0; i < controllers.length; i++) {
+      const con = controllers[i];
+      if (con != null && con.connected) {
+         on_controller_connect(event || { gamepad: con });
+         return;
+      }
+   }
+}
+
+function on_controller_connect(event) {
+   if (connected_index != null) {
+      return;
+   }
+   const controllers = get_gamepads();
    let register = "contanki::register";
    indices = [];
    for (let i = 0; i < controllers.length; i++) {
-      let con = controllers[i];
+      const con = controllers[i];
       if (con != null && con.connected) {
          indices.push(i);
-         register += `::${con.id}%%%${con.buttons.length}%%%${con.axes.length}`;
+         register += `::${con.id}%%%${con.buttons.length}%%%${con.axes.length}%%%${con.mapping || ""}`;
       }
    }
-   if (indices.length == 0) {
-      bridgeCommand(
-         "contanki::message::No controllers detected. Please reconnect your controller and try again."
-      );
+   if (indices.length === 0) {
+      if (event && event.type === "gamepadconnected") {
+         send_message(
+            "No controllers detected. Please reconnect your controller and try again."
+         );
+      }
    } else if (indices.length > 1) {
       bridgeCommand(register);
    } else {
-      connect_controller(indices[0]);
+      connect_controller(indices[0], event && event.gamepad);
    }
 }
 
-function connect_controller(i) {
+function connect_controller(i, event_gamepad) {
    window.clearInterval(polling);
-   let con = window.navigator.getGamepads()[i];
+   polling = null;
+   const con = event_gamepad || get_gamepads()[i];
    if (con == null) {
-      bridgeCommand(
-         "contanki::message::Could not find controller. Please reconnect your controller and try again."
+      send_message(
+         "Could not find controller. Please reconnect your controller and try again."
       );
       return;
    }
-   bridgeCommand(`contanki::on_connect::${con.buttons.length}::${con.axes.length}::${con.id}`);
    connected_index = i;
-   setTimeout(() => (polling = setInterval(poll, 50)), 500);
+   bridgeCommand(
+      `contanki::on_connect::${con.buttons.length}::${con.axes.length}::${con.id}::${con.mapping || ""}`
+   );
+   setTimeout(() => {
+      if (connected_index === i) {
+         polling = setInterval(poll, 50);
+      }
+   }, 500);
 }
 
 function on_controller_disconnect(event) {
    window.clearInterval(polling);
+   polling = null;
    connected_index = null;
-   let controllers = window.navigator.getGamepads();
+   const controllers = get_gamepads();
    for (let i = 0; i < controllers.length; i++) {
-      if (controllers[i] != null) {
-         on_controller_connect(event);
+      const con = controllers[i];
+      if (con != null && con.connected) {
+         connect_controller(i, con);
          return;
       }
+   }
+   if (event && event.type === "gamepaddisconnected") {
+      bridgeCommand("contanki::on_disconnect::disconnected");
    }
 }
 
 function poll() {
    if (connected_index == null) {
-      on_controller_disconnect("connected_index == null");
       return;
    }
-
-   let con = window.navigator.getGamepads()[connected_index];
-
-   try {
-      if (!con.connected) {
-         on_controller_disconnect("!con.connected");
-         return;
-      }
-   } catch (err) {
-      on_controller_disconnect(err);
+   const con = get_gamepads()[connected_index];
+   if (con == null || !con.connected) {
+      on_controller_disconnect({ type: "gamepaddisconnected" });
       return;
    }
-
-   let buttons = con.buttons.map((button) => button.pressed);
+   const buttons = Array.from(con.buttons, (button) =>
+      Boolean(button && (button.pressed || button.value > 0.5))
+   );
    bridgeCommand(`contanki::poll::${buttons}::${con.axes}`);
 }
 
 function mock_controller() {
-   if (connected_index != null) {
+   if (polling != null) {
       return;
    }
-   bridgeCommand(`contanki::on_connect::10::4::mock_controller`);
-   mock_index = 0;
+   bridgeCommand(`contanki::on_connect::10::4::mock_controller::raw`);
    polling = setInterval(mock_poll, 50);
 }
 
@@ -114,10 +151,10 @@ function mock_poll() {
 }
 
 function get_controller_info() {
-   let controllers = window.navigator.getGamepads();
+   const controllers = get_gamepads();
    let ids = "";
    for (let i = 0; i < controllers.length; i++) {
-      let con = controllers[i];
+      const con = controllers[i];
       if (con != null && con.connected) {
          ids += `%%%${con.id}%${con.buttons.length}%${con.axes.length}`;
       }

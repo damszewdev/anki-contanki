@@ -12,12 +12,7 @@ from copy import deepcopy
 import os
 from os.path import join, exists
 import json
-import stat
 from typing import Any
-import shutil
-import toml
-import tomlkit
-import tomlkit.exceptions
 
 from .utils import (
     State,
@@ -28,7 +23,7 @@ from .utils import (
     default_profile_path,
     slugify,
 )
-from .controller import Controller, get_updated_controller_list
+from .controller import Controller
 
 
 class Profile:
@@ -87,9 +82,9 @@ class Profile:
     def controller(self, controller: Controller | str):
         """Sets the controller."""
         if isinstance(controller, str):
-            if controller in get_updated_controller_list():
+            try:
                 controller = Controller(controller)
-            else:
+            except ValueError:
                 dbg(f"Controller {controller} not found.")
                 return
         self._controller = controller
@@ -167,53 +162,6 @@ class Profile:
             dbg(f"Profile '{profile}' is not valid")
             return None
         return Profile(profile)
-
-    def to_toml(self) -> str:
-        """Returns the profile as a TOML string."""
-        result = tomlkit.document()
-        result.add(tomlkit.comment("Contanki Profile"))
-        result.add("name", tomlkit.item(self.name))
-        result.add("size", tomlkit.item(self.size))
-        result.add("controller", tomlkit.item(self.controller.name))
-
-        def add_table(table: str, data: dict[Any, Any]) -> None:
-            _table = tomlkit.table()
-            for key, value in data.items():
-                _table.add(str(key), value)
-            result.add(table, _table)
-
-        add_table("quick_select", self.quick_select)
-        add_table("invert_axis", self.invert_axis)
-        add_table("axes_bindings", self.axes_bindings)
-
-        _bindings = {}
-        for (state, button), action in self.bindings.items():
-            if state == "NoFocus":
-                continue
-            if state not in _bindings:
-                _bindings[state] = tomlkit.table()
-            if action:
-                _bindings[state][str(button)] = action
-        bindings = tomlkit.table()
-        for state, state_table in _bindings.items():
-            bindings.add(state, state_table)
-        result.add("bindings", bindings)
-        return result.as_string()
-
-    @staticmethod
-    def from_toml(toml_str: str) -> Profile | None:
-        """Loads the profile from a TOML string."""
-        try:
-            toml = tomlkit.loads(toml_str)
-        except tomlkit.exceptions.ParseError as err:
-            dbg(f"Profile '{toml_str}' is not valid TOML")
-            dbg(err)
-            return None
-        profile_dict = int_keys(toml.unwrap())
-        if not profile_is_valid(profile_dict):
-            dbg(f"Profile '{profile_dict}' is not valid")
-            return None
-        return Profile(profile_dict)
 
     def __hash__(self) -> int:
         return hash(str(self.to_dict()))
@@ -323,6 +271,34 @@ def rename_profile(profile: str | Profile, new_name: str) -> None:
     delete_profile(name)
 
 
+def _adapt_generic_profile(
+    profile: Profile, controller: Controller, buttons: int, axes: int
+) -> None:
+    """Resize a copied standard profile to an unknown controller's layout."""
+    profile.size = (buttons, axes)
+    profile.len_buttons, profile.len_axes = buttons, axes
+    for key in list(profile.bindings):
+        state, index = key
+        if index < 100 and index >= buttons:
+            del profile.bindings[key]
+        elif 100 <= index < 200 and index - 100 >= 2 * axes:
+            del profile.bindings[key]
+    roles = ["Buttons", "Scroll Vertical", "Cursor Horizontal", "Cursor Vertical"]
+    bindings = {}
+    for i in range(axes):
+        if axes <= 2:
+            bindings[i] = "Buttons"
+        elif i < len(roles):
+            bindings[i] = profile.axes_bindings.get(i) or roles[i]
+        else:
+            bindings[i] = profile.axes_bindings.get(i) or "Buttons"
+    profile.axes_bindings = defaultdict(str, bindings)
+    profile.invert_axis = defaultdict(
+        bool, {i: bool(profile.invert_axis.get(i, False)) for i in range(axes)}
+    )
+    profile.controller = controller
+
+
 def find_profile(controller: str, buttons: int, axes: int) -> str:
     """Find a profile that matches the controller."""
     dbg(f"Finding profile for {controller} with {buttons} buttons and {axes} axes")
@@ -346,13 +322,23 @@ def find_profile(controller: str, buttons: int, axes: int) -> str:
         profile_to_copy = controller
     elif f"Standard Gamepad ({buttons} Buttons {axes} Axes)" in default_profiles:
         profile_to_copy = f"Standard Gamepad ({buttons} Buttons {axes} Axes)"
+    elif "Standard Gamepad (17 Buttons 4 Axes)" in default_profiles:
+        profile_to_copy = "Standard Gamepad (17 Buttons 4 Axes)"
     else:
         profile_to_copy = "Standard Gamepad (18 Buttons 4 Axes)"
+    is_generic = controller.startswith("Generic Gamepad")
     profile = copy_profile(profile_to_copy, controller)
     update_assigned_profiles(controller, profile.name)
 
-    if controller in get_updated_controller_list():
-        profile.controller = Controller(controller)
+    try:
+        new_controller = Controller(controller)
+    except ValueError:
+        new_controller = None
+    if new_controller is not None:
+        if is_generic:
+            _adapt_generic_profile(profile, new_controller, buttons, axes)
+        else:
+            profile.controller = new_controller
         profile.save()
     return profile.name
 
@@ -419,6 +405,7 @@ def profile_is_valid(profile: Profile | dict | str | None) -> bool:
 
     profile = int_keys(profile)
 
+    name = profile.get("name", "<unnamed>")
     for key in [
         "name",
         "size",
@@ -428,14 +415,17 @@ def profile_is_valid(profile: Profile | dict | str | None) -> bool:
         "axes_bindings",
     ]:
         if key not in profile:
-            dbg(f"Profile '{profile['name']}' is missing required key {key}")
+            dbg(f"Profile '{name}' is missing required key {key}")
             return False
+    if not isinstance(profile["bindings"], dict):
+        dbg(f"Profile '{name}' has invalid bindings")
+        return False
     for state, value in profile["bindings"].items():
         if state not in getattr(State, "__args__"):
-            dbg(f"Profile '{profile['name']}' has invalid state '{state}'")
+            dbg(f"Profile '{name}' has invalid state '{state}'")
             return False
         if not isinstance(value, dict):
-            dbg(f"Profile '{profile['name']}' has invalid value {value} for '{state}'")
+            dbg(f"Profile '{name}' has invalid value {value} for '{state}'")
             return False
     try:
         Controller(profile["controller"])
@@ -443,8 +433,8 @@ def profile_is_valid(profile: Profile | dict | str | None) -> bool:
         dbg(err)
         return False
     try:
-        profile = Profile(profile)
+        Profile(profile)
     except Exception as err:
-        dbg(f"Profile '{profile}' returned error: {err}")
+        dbg(f"Profile '{name}' returned error: {err}")
         return False
     return True

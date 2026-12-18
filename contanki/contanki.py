@@ -29,7 +29,7 @@ from .profile import (
     get_profile,
     find_profile,
 )
-from .actions import button_actions, release_actions, update_actions, SCROLL_FACTOR
+from .actions import button_actions, release_actions, update_actions
 
 from aqt import mw as _mw
 
@@ -74,7 +74,6 @@ class Contanki(AnkiWebView):
         gui_hooks.profile_did_open.append(self.resume)
         self.resume()
         self.profile = None
-        self.update_debug_info()
 
         if DEBUG:
             self.mock_item = QAction("Mock Controller", mw)
@@ -135,7 +134,7 @@ class Contanki(AnkiWebView):
             "on_disconnect": self.on_disconnect,
             "poll": self.poll,
             "register": self.register_controllers,
-            "initialise": lambda *args, **kwargs: None,
+            "initialise": self.on_initialise,
         }
 
         if message[:8] == "contanki":
@@ -147,6 +146,10 @@ class Contanki(AnkiWebView):
             return (True, None)
         else:
             return handled
+
+    def on_initialise(self, *args) -> None:
+        """Called once the controller bridge script is ready."""
+        self.update_debug_info()
 
     def on_error(self, _error: str) -> None:
         """Reinitialises the controller when an error occurs."""
@@ -183,7 +186,11 @@ class Contanki(AnkiWebView):
             self.update_quick_select(state, buttons, axes)
             return
 
+        while len(self.buttons) < len(buttons):
+            self.buttons.append(False)
         changed = [(i, v) for i, v in enumerate(buttons) if v != self.buttons[i]]
+        if changed:
+            dbg(f"changed: {changed} axes={axes}")
         self.buttons = buttons
 
         if state == "config":
@@ -201,9 +208,9 @@ class Contanki(AnkiWebView):
             self.overlay.appear(state)
 
         if self.scroll_up:
-            scroll(0, -SCROLL_FACTOR / 100)
+            scroll(0, -0.5)
         elif self.scroll_down:
-            scroll(0, SCROLL_FACTOR / 100)
+            scroll(0, 0.5)
 
     def parse_controller_inputs(
         self, input_buttons: str, input_axes: str
@@ -275,7 +282,7 @@ class Contanki(AnkiWebView):
             self.quick_select.dpad_select(state, dpad_status)
             for index in self.profile.controller.dpad_buttons:
                 self.buttons[index] = buttons[index]
-        elif self.profile.controller.has_stick:
+        elif self.profile.controller.has_stick and len(axes) >= 2:
             self.quick_select.stick_select(state, axes[0], axes[1])
 
         if (
@@ -328,6 +335,7 @@ class Contanki(AnkiWebView):
         if release:
             return self.do_release_action(state, button)
         action = self.profile.get(state, button)
+        dbg(f"action: state={state} button={button} action={action}")
         if action == "Toggle Quick Select":
             self.toggle_quick_select(state)
         elif action == "Show Quick Select":
@@ -379,7 +387,12 @@ class Contanki(AnkiWebView):
         """Called when a controller connects through the JavaScript interface"""
         dbg("on_connect", [buttons, axes, con])
         self.reset_controller()
-        controller_id = "::".join(con)
+        if len(con) > 1:
+            controller_id = "::".join(con[:-1])
+            mapping = con[-1]
+        else:
+            controller_id = "::".join(con)
+            mapping = ""
         buttons, axes = int(buttons), int(axes)
 
         _controller = identify_controller(
@@ -387,6 +400,7 @@ class Contanki(AnkiWebView):
             buttons,
             axes,
             self.config["Detect 8BitDo Controllers"],
+            mapping=mapping,
         )
         if _controller is None:
             dbg(
@@ -449,9 +463,15 @@ class Contanki(AnkiWebView):
         self.controllers.clear()
         to_connect = None
         for i, controller in enumerate(controllers):
-            id_, buttons, axes, *_ = controller.split("%%%")
+            parts = controller.split("%%%")
+            id_, buttons, axes = parts[:3]
+            mapping = parts[3] if len(parts) > 3 else ""
             con = identify_controller(
-                id_, buttons, axes, self.config["Detect 8BitDo Controllers"]
+                id_,
+                buttons,
+                axes,
+                self.config["Detect 8BitDo Controllers"],
+                mapping=mapping,
             )
             if con is None:
                 continue
@@ -479,7 +499,7 @@ class Contanki(AnkiWebView):
 
     def update_debug_info(self):
         """Updates the debug info. View by pressing help in the config dialog."""
-        self._evalWithCallback("get_controller_info()", self._update_debug_info)
+        self.evalWithCallback("get_controller_info()", self._update_debug_info)
 
     def _update_debug_info(self, controllers: str) -> None:
         """Callback to receive the controller info from the JavaScript interface"""

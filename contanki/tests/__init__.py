@@ -18,7 +18,15 @@ def run_tests():
         print("WARNING: assertions are not enabled, tests will not run")
         return
 
-    from . import test_controller, test_profile, test_utils, test_icons
+    from . import (
+        test_controller,
+        test_icons,
+        test_pointer,
+        test_profile,
+        test_quick,
+        test_settings,
+        test_utils,
+    )
     passed = list()
     failed = list()
     for key, _test in tests.items():
