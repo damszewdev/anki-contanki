@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, Callable
 from collections import defaultdict
+import os
 
 from aqt import gui_hooks
 from aqt.qt import QAction, qconnect
@@ -65,6 +66,7 @@ class Contanki(AnkiWebView):
     script = _script
     scroll_up = False
     scroll_down = False
+    config_dialog = None
 
     def __init__(self, parent):
         super().__init__(parent=parent)
@@ -77,6 +79,8 @@ class Contanki(AnkiWebView):
         self.resume()
         self.profile = None
         self._focus_repeat: dict[int, float] = {}
+        self._config_axis_keys: dict[int, int] = {}
+        self._config_suppressed: set[int] = set()
 
         if DEBUG:
             self.mock_item = QAction("Mock Controller", mw)
@@ -126,6 +130,7 @@ class Contanki(AnkiWebView):
     def on_config(self) -> None:
         """Opens the config dialog"""
         if focus := current_window():
+            self._config_suppressed.clear()
             ContankiConfig(focus, self, self.profile)
 
     def on_receive_message(
@@ -196,11 +201,17 @@ class Contanki(AnkiWebView):
             dbg(f"changed: {changed} axes={axes}")
         self.buttons = buttons
 
+        consumed: set[int] = set()
         if state == "config":
-            self.handle_poll_in_config(axes, changed)
-            return
+            dialog = self.config_dialog
+            was_capturing = bool(dialog is not None and dialog.capturing_input())
+            consumed = self.handle_poll_in_config(axes, changed)
+            if dialog is not None and (was_capturing or dialog.capturing_input()):
+                return
 
         for i, value in changed:
+            if state == "config" and (i >= 100 or i in consumed):
+                continue
             self.do_action(state, i, not value)
 
         if any(axes) and not self.quick_select.is_shown:
@@ -254,23 +265,45 @@ class Contanki(AnkiWebView):
 
     def handle_poll_in_config(
         self, axes: list[float], changed: list[tuple[int, bool]]
-    ) -> None:
-        """Handles the polling of the controller when in the config dialog"""
+    ) -> set[int]:
+        """Highlights icons and forwards physical input to the config dialog."""
+        dialog = self.config_dialog
+        consumed: set[int] = set()
+        button_changes = list(changed)
         for i, value in enumerate(axes):
             if i >= len(self.axes):
                 self.axes.append(False)
             pressed = abs(value) > 0.5
             if pressed != self.axes[i]:
-                changed.append((i + 200, pressed))
                 if pressed:
-                    changed.append((i * 2 + 100 + (value > 0), pressed))
-                    changed.append((i * 2 + 100 + (value < 0), not pressed))
+                    key = 100 + i * 2 + (1 if value > 0 else 0)
+                    self._config_axis_keys[i] = key
+                    changed.append((key, True))
+                    if dialog is not None:
+                        dialog.on_controller_input(key, True)
                 else:
-                    changed.append((i * 2 + 100, pressed))
-                    changed.append((i * 2 + 101, pressed))
+                    key = self._config_axis_keys.pop(i, None)
+                    if key is not None:
+                        changed.append((key, False))
+                        if dialog is not None:
+                            dialog.on_controller_input(key, False)
                 self.axes[i] = pressed
         for i, value in changed:
-            self.icons.set_highlight(i, value)
+            if 0 <= i < 200:
+                self.icons.set_highlight(i, value)
+        if dialog is not None:
+            for i, value in button_changes:
+                if 0 <= i < 100:
+                    if value:
+                        if dialog.on_controller_input(i, True):
+                            self._config_suppressed.add(i)
+                            consumed.add(i)
+                    else:
+                        if i in self._config_suppressed:
+                            self._config_suppressed.discard(i)
+                            consumed.add(i)
+                        dialog.on_controller_input(i, False)
+        return consumed
 
     @if_connected
     def update_quick_select(
@@ -492,6 +525,9 @@ class Contanki(AnkiWebView):
             mw.form.menuTools.removeAction(controller_action)
         self.controllers.clear()
         to_connect = None
+        preferred = os.environ.get("CONTANKI_PREFER_CONTROLLER", "").lower()
+        preferred_index = None
+        entries = []
         for i, controller in enumerate(controllers):
             parts = controller.split("%%%")
             id_, buttons, axes = parts[:3]
@@ -505,10 +541,15 @@ class Contanki(AnkiWebView):
             )
             if con is None:
                 continue
+            entries.append((i, con[0]))
+            if preferred and preferred in id_.lower():
+                preferred_index = i
             if to_connect is None:
                 to_connect = i
             self.controllers.append(QAction(con[0], mw))
             qconnect(self.controllers[-1].triggered, partial(self.change_controller, i))
+        if preferred_index is not None:
+            to_connect = preferred_index
         if len(self.controllers) > 1:
             for controller in self.controllers:
                 mw.form.menuTools.addAction(controller)

@@ -32,6 +32,7 @@ from aqt.qt import (
     QGroupBox,
     QFrame,
     QScrollArea,
+    QTimer,
     Qt,
     QKeySequence,
     QLayout,
@@ -54,6 +55,19 @@ from .profile import (
     update_assigned_profiles,
 )
 from .actions import ACTION_HELP, QUICK_SELECT_ACTIONS, STATE_ACTIONS
+from .gamepad_widget import (
+    MAPPING_SLOTS,
+    SLOTS,
+    SLOT_BY_ID,
+    SLOT_DEFAULT_ACTION,
+    GamepadDiagram,
+    canonical_slot,
+    default_name_for_input,
+    find_input_for_slot,
+    input_label,
+    input_name_at,
+    set_input_name,
+)
 from .icons import ButtonIcon, get_button_icon
 from .utils import State, slugify, user_files_path, dbg
 
@@ -150,12 +164,17 @@ def _muted_label(text: str, parent: QWidget | None = None) -> QLabel:
     return label
 
 
-def _card_style() -> str:
+def _card_style(highlight: bool = False) -> str:
     bg = "#2a2c2f" if theme_manager.night_mode else "#f7f8fa"
     border = "#4a4f57" if theme_manager.night_mode else "#d6dae0"
+    if highlight:
+        border = "#ffb300" if theme_manager.night_mode else "#d98e00"
+        width = 2
+    else:
+        width = 1
     return (
         f"QFrame#bindingCard, QFrame#controllerCard {{ background: {bg};"
-        f" border: 1px solid {border}; border-radius: 6px; }}"
+        f" border: {width}px solid {border}; border-radius: 6px; }}"
     )
 
 
@@ -182,6 +201,7 @@ class ContankiConfig(QDialog):
         from .contanki import Contanki
 
         self.contanki: Contanki = contanki
+        contanki.config_dialog = self
 
         # Initialise dialog
         super().__init__(parent)
@@ -227,10 +247,27 @@ class ContankiConfig(QDialog):
         self.loaded = True
         self.show()
 
+    def closeEvent(self, event) -> None:
+        if getattr(self.contanki, "config_dialog", None) is self:
+            self.contanki.config_dialog = None
+        super().closeEvent(event)
+
+    def on_controller_input(self, input_index: int, pressed: bool) -> bool:
+        page = getattr(self, "controller_page", None)
+        if page is None or self.tab_bar.currentIndex() != 2:
+            return False
+        return page.on_controller_input(input_index, pressed)
+
+    def capturing_input(self) -> bool:
+        page = getattr(self, "controller_page", None)
+        return bool(page is not None and page.learning_slot is not None)
+
     def save(self) -> None:
         """Save changes, and load them. Used on close."""
         for profile in self.to_delete:
             delete_profile(profile)
+        if getattr(self, "controller_page", None) is not None:
+            self.controller_page.apply_changes()
         self.config.update(self.options_page.get())
         self.options_page.profile_bar.save_all()
         mw.addonManager.writeConfig(__name__, self.config)
@@ -291,6 +328,20 @@ class Button(QPushButton):
         self.setText(name)
         self.setObjectName(name.lower().replace(" ", "_"))
         qconnect(self.clicked, func)
+
+
+class ClickableFrame(QFrame):
+    """A card that runs a callback when clicked outside its child controls."""
+
+    def __init__(self, parent: QWidget | None, on_click: Callable) -> None:
+        super().__init__(parent)
+        self._on_click = on_click
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_click()
+        super().mousePressEvent(event)
 
 
 class Container(QWidget):
@@ -1020,6 +1071,7 @@ class ControlsPage(QTabWidget):
                 inherited = f"Inherit: {action}"
             combo.setItemText(0, inherited)
             combo.setItemData(0, "Use the inherited binding.", Qt.ItemDataRole.ToolTipRole)
+        self.refresh_diagrams()
 
     def update_tabs(self):
         """Redraws each tab to reflect the chosen options."""
@@ -1042,23 +1094,39 @@ class ControlsPage(QTabWidget):
         if "inherit" in action.lower() or action.lower() in ("unassigned", "none"):
             action = ""
         self._update_binding(state, button, action)
+        tab = self.tabs.get(state)
+        if tab is not None and hasattr(tab, "refresh_diagram"):
+            tab.refresh_diagram()
+
+    def refresh_diagrams(self) -> None:
+        for tab in self.tabs.values():
+            if hasattr(tab, "refresh_diagram"):
+                tab.refresh_diagram()
 
     class ControlsTab(QWidget):
-        """Shows control binding cards for a single state."""
+        """Shows a graphical gamepad and binding cards for a single state."""
 
         def __init__(self, parent: ControlsPage, state: State) -> None:
             super().__init__()
             self.state = state
+            self._page_ref = parent
             self.combos: dict[int, QComboBox] = dict()
+            self.cards: dict[int, QFrame] = dict()
             profile = parent.get_profile()
             controller = profile.controller
             axes_bindings = profile.axes_bindings
+            self.controller = controller
+            self.slot_sources = self._compute_slot_sources(controller)
 
             outer = QVBoxLayout(self)
             outer.setContentsMargins(6, 6, 6, 6)
             outer.setSpacing(6)
             header = _muted_label(STATE_HELP.get(state, ""), self)
             outer.addWidget(header)
+
+            self.diagram = GamepadDiagram(self)
+            self.diagram.slotClicked.connect(self.on_slot_clicked)
+            outer.addWidget(self.diagram)
 
             scroll = QScrollArea(self)
             scroll.setWidgetResizable(True)
@@ -1071,6 +1139,7 @@ class ControlsPage(QTabWidget):
             grid.setColumnStretch(1, 1)
             scroll.setWidget(content)
             outer.addWidget(scroll, 1)
+            self.scroll = scroll
 
             buttons = controller.buttons.copy()
             buttons.update(
@@ -1117,11 +1186,7 @@ class ControlsPage(QTabWidget):
                 combo.setMaximumWidth(260)
                 qconnect(
                     combo.currentTextChanged,
-                    partial(parent.update_binding, state, index),
-                )
-                qconnect(
-                    combo.currentTextChanged,
-                    lambda text, combo=combo: combo.setToolTip(ACTION_HELP.get(text, "")),
+                    partial(self._on_combo_changed, index),
                 )
                 text_layout.addWidget(name_label)
                 text_layout.addWidget(combo)
@@ -1129,10 +1194,138 @@ class ControlsPage(QTabWidget):
                 card_layout.addLayout(text_layout, 1)
                 grid.addWidget(card, row, col)
                 self.combos[index] = combo
+                self.cards[index] = card
                 col += 1
                 if col == 2:
                     col = 0
                     row += 1
+            self.refresh_diagram()
+
+        def _on_combo_changed(self, index: int, text: str) -> None:
+            combo = self.combos.get(index)
+            if combo is not None:
+                combo.setToolTip(ACTION_HELP.get(text, "Select an action for this button."))
+            parent = self.parentWidget()
+            page = self._controls_page()
+            if page is not None:
+                page.update_binding(self.state, index, text)
+
+        def _controls_page(self) -> ControlsPage | None:
+            return getattr(self, "_page_ref", None)
+
+        @staticmethod
+        def _compute_slot_sources(controller: Controller) -> dict[str, tuple]:
+            sources: dict[str, tuple] = {}
+            for idx, name in sorted(controller.buttons.items()):
+                slot = canonical_slot(name)
+                if slot and slot not in sources:
+                    sources[slot] = ("button", idx)
+            for key, name in sorted(controller.axis_buttons.items()):
+                slot = canonical_slot(name)
+                if slot and slot not in sources:
+                    sources[slot] = ("axis", key, key // 2)
+            return sources
+
+        def _slot_info(self) -> dict[str, dict]:
+            profile = self._parent_profile()
+            info: dict[str, dict] = {}
+            for slot in SLOTS:
+                source = self.slot_sources.get(slot.id)
+                if source is None:
+                    info[slot.id] = {
+                        "title": slot.short,
+                        "subtitle": "",
+                        "state": "empty",
+                        "tooltip": f"{slot.id}: not mapped on this controller.",
+                    }
+                    continue
+                if source[0] == "button":
+                    idx = source[1]
+                    name = self.controller.buttons.get(idx, "")
+                    action = profile.get(self.state, idx) if profile is not None else ""
+                    overridden = bool(
+                        profile is not None and profile.bindings.get((self.state, idx))
+                    )
+                else:
+                    key, axis = source[1], source[2]
+                    name = self.controller.axis_buttons.get(key, "")
+                    role = profile.axes_bindings.get(axis, "") if profile is not None else ""
+                    if role == "Buttons":
+                        action = profile.get(self.state, 100 + key) if profile is not None else ""
+                        overridden = bool(
+                            profile is not None and profile.bindings.get((self.state, 100 + key))
+                        )
+                    elif role == "Focus":
+                        action = "Focus " + slot.id.replace("D-Pad ", "")
+                        overridden = False
+                    else:
+                        action = role
+                        overridden = False
+                if action:
+                    state = "custom" if overridden else "mapped"
+                else:
+                    state = "empty"
+                title = name if 0 < len(name) <= 6 else slot.short
+                subtitle = action or "Unassigned"
+                help_text = ACTION_HELP.get(action, "")
+                source_label = input_label(source[1] if source[0] == "button" else 100 + source[1])
+                tooltip = (
+                    f"{slot.id} — {name} ({source_label})\n"
+                    f"Action: {action or 'Unassigned'}\n"
+                    f"{help_text}\n"
+                    + ("Overridden on this screen" if overridden else "Inherited" if action else "")
+                )
+                info[slot.id] = {
+                    "title": title,
+                    "subtitle": subtitle,
+                    "state": state,
+                    "tooltip": tooltip,
+                }
+            return info
+
+        def _parent_profile(self):
+            page = self._controls_page()
+            if page is not None:
+                return page.get_profile()
+            return None
+
+        def refresh_diagram(self) -> None:
+            self.diagram.set_slot_info(self._slot_info())
+
+        def _reset_card_highlight(self, index: int) -> None:
+            card = self.cards.get(index)
+            if card is not None:
+                try:
+                    card.setStyleSheet(_card_style())
+                except RuntimeError:
+                    pass
+
+        def on_slot_clicked(self, slot_id: str) -> None:
+            source = self.slot_sources.get(slot_id)
+            if source is None:
+                return
+            if source[0] == "button":
+                index = source[1]
+            else:
+                key = source[1]
+                page = self._controls_page()
+                profile = page.get_profile() if page is not None else None
+                role = profile.axes_bindings.get(source[2], "") if profile is not None else ""
+                if role != "Buttons":
+                    return
+                index = 100 + key
+            card = self.cards.get(index)
+            if card is None:
+                return
+            self.scroll.ensureWidgetVisible(card)
+            self.cards[index].setStyleSheet(_card_style(highlight=True))
+            QTimer.singleShot(
+                700,
+                lambda index=index: self._reset_card_highlight(index),
+            )
+            combo = self.combos.get(index)
+            if combo is not None:
+                combo.setFocus(Qt.FocusReason.OtherFocusReason)
 
     class QuickSelectActions(QWidget):
         """Contains checkboxes to add actions to quick select for a state."""
@@ -1213,14 +1406,16 @@ class ControlsPage(QTabWidget):
 
 
 class ControllerPage(QWidget):
-    """A widget allowing the user to modify the bindings."""
+    """Controller layout / mapping page with a graphical gamepad."""
 
     info = (
-        "Use this page if the buttons on your controller are not working as expected. "
-        "Press each button on your controller, and select the correct button from the "
-        "dropdown that flashes."
+        "Use this page to give physical buttons clear names and bind them to the "
+        "standard gamepad layout. Press a button to see where it is mapped. For a "
+        "generic gamepad you can either click a slot on the drawing and then press "
+        "the physical button, or press a physical button first and then click its "
+        "place on the drawing."
     )
-    GRID_WIDTH = 6
+    GRID_WIDTH = 2
 
     def __init__(self, parent: ContankiConfig, controller: Controller) -> None:
         super().__init__(parent)
@@ -1228,180 +1423,545 @@ class ControllerPage(QWidget):
         self.get_profile = parent.get_profile
         self.setObjectName("controller_page")
         self.controller = controller.copy()
-        layout = QGridLayout(self)
-        self.init_top_bar(layout)
-        self.fill_grid(layout)
+        self.is_generic = controller.name.startswith("Generic Gamepad")
+        self.learning_slot: str | None = None
+        self.selected_input: int | None = None
+        self._pressed_slot: str | None = None
+        self._dirty = False
+        self.cards: dict[int, QFrame] = {}
+        self.icons: dict[int, ButtonIcon] = {}
+        self.combos: dict[int, QComboBox] = {}
+        contanki = getattr(parent, "contanki", None)
+        self.num_buttons = max(
+            int(getattr(contanki, "len_buttons", 0) or 0),
+            (max(self.controller.buttons) + 1) if self.controller.buttons else 0,
+        )
+        self.num_axes = max(
+            int(getattr(contanki, "len_axes", 0) or 0),
+            (max(self.controller.axes) + 1) if self.controller.axes else 0,
+        )
 
-    def init_top_bar(self, page_layout: QGridLayout):
-        layout = QHBoxLayout()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+        self._init_top_bar(layout)
+
+        self.summary = _muted_label(self.info, self)
+        layout.addWidget(self.summary)
+
+        self.diagram = GamepadDiagram(self)
+        self.diagram.slotClicked.connect(self.on_slot_clicked)
+        layout.addWidget(self.diagram)
+
+        hint_row = QHBoxLayout()
+        self.hint = _muted_label("", self)
+        hint_row.addWidget(self.hint, 1)
+        self.clear_button = Button(self, "Clear selected slot", self.clear_selected_slot)
+        self.clear_button.setToolTip(
+            "Unmap the slot selected on the drawing (restores the generic input name)."
+        )
+        hint_row.addWidget(self.clear_button)
+        layout.addLayout(hint_row)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        grid = QGridLayout(content)
+        grid.setSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        self.scroll = scroll
+        self.fill_grid(grid)
+        self.refresh_all()
+
+    def _init_top_bar(self, page_layout: QVBoxLayout) -> None:
+        row = QHBoxLayout()
         controller_name = self.controller.name
         if controller_name in DEFAULT_CONTROLLERS:
             controller_name += " (Custom)"
         self.controller_name = QTextEdit(controller_name, self)
         self.controller_name.setFixedHeight(32)
         self.controller_name.setToolTip(
-            "Name saved for this custom controller layout. Change it to create your own copy."
+            "Name saved for this controller layout. Change it to keep a custom copy."
         )
-        contanki = getattr(self._parent, "contanki", None)
-        summary = (
-            f"Detected: {getattr(contanki, 'len_buttons', '?')} buttons, "
-            f"{getattr(contanki, 'len_axes', '?')} axes.\n"
-            "If a physical button behaves like a different symbol, pick the correct "
-            "name from its dropdown (the icon flashes when you press the button)."
-        )
-        name_box = QVBoxLayout()
-        name_box.setSpacing(3)
-        name_box.addWidget(self.controller_name)
-        name_box.addWidget(_muted_label(summary, self))
-        name_widget = QWidget()
-        name_widget.setLayout(name_box)
-        page_layout.addWidget(name_widget, 0, 0, 1, self.GRID_WIDTH - 3)
+        row.addWidget(self.controller_name, 1)
         self.save_button = Button(self, "Save", self.save)
-        self.save_button.setToolTip("Save this controller layout as a custom controller.")
-        layout.addWidget(self.save_button)
+        self.save_button.setToolTip("Save this controller mapping as a custom controller.")
+        row.addWidget(self.save_button)
         self.delete_button = Button(self, "Delete", self.delete)
-        self.delete_button.setToolTip("Delete the saved custom controller layout.")
-        layout.addWidget(self.delete_button)
+        self.delete_button.setToolTip("Delete the saved custom controller mapping.")
+        row.addWidget(self.delete_button)
         self.reset_button = Button(self, "Reset", self._parent.reload)
         self.reset_button.setToolTip("Discard unsaved mapping changes.")
-        layout.addWidget(self.reset_button)
-        widget = QWidget()
-        widget.setLayout(layout)
-        page_layout.addWidget(widget, 0, self.GRID_WIDTH - 3, 1, 3)
+        row.addWidget(self.reset_button)
+        page_layout.addLayout(row)
 
-    def get_icon(self, index) -> ButtonIcon:
-        icon = ButtonIcon(
-            self,
-            self.controller.buttons[index],
-            self.controller,
-            index,
+    def update_icon(self, input_index: int) -> None:
+        icon = self.icons.get(input_index)
+        if icon is None:
+            return
+        name = input_name_at(self.controller, input_index)
+        if not name:
+            name = default_name_for_input(self.controller, input_index)
+        icon._pixmap = get_button_icon(self.controller, name)
+        icon.resizeEvent(None)
+
+    def fill_grid(self, layout: QGridLayout) -> None:
+        for input_index, card in list(self.cards.items()):
+            card.setParent(None)
+            card.deleteLater()
+        self.cards.clear()
+        self.icons.clear()
+        self.combos.clear()
+
+        generic_choices = ["Not Assigned", *MAPPING_SLOTS]
+        dpad_choices = ["Not Assigned", "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"]
+        parent_controller = self.controller.parent
+        known_button_names = ["Not Assigned", *sorted(set(parent_controller.buttons.values()))]
+        known_axis_names = ["Not Assigned", *sorted(set(parent_controller.axis_buttons.values()))]
+        if not known_axis_names[1:]:
+            known_axis_names = ["Not Assigned", *sorted(set(parent_controller.axes.values()))]
+
+        inputs: list[tuple[int, str, list[str]]] = []
+        for idx in range(self.num_buttons):
+            if self.is_generic:
+                choices = list(generic_choices)
+            else:
+                choices = list(known_button_names)
+            inputs.append((idx, f"B{idx}", choices))
+        if self.is_generic:
+            for axis in range(self.num_axes):
+                for sign_key in (0, 1):
+                    key = axis * 2 + sign_key
+                    label = f"A{axis}{'-' if sign_key == 0 else '+'}"
+                    inputs.append((100 + key, label, list(dpad_choices)))
+        else:
+            for key in sorted(self.controller.axis_buttons):
+                axis = key // 2
+                label = "A%d%s" % (axis, "-" if key % 2 == 0 else "+")
+                inputs.append((100 + key, label, list(known_axis_names)))
+
+        row = col = 0
+        for input_index, input_id, choices in inputs:
+            name = input_name_at(self.controller, input_index)
+            display = name or "Not Assigned"
+            if display not in choices:
+                choices.append(display)
+            card = ClickableFrame(
+                layout.parentWidget(),
+                lambda idx=input_index: self.select_input(idx),
+            )
+            card.setObjectName("controllerCard")
+            card.setStyleSheet(_card_style())
+            card.setToolTip(
+                "Click this card (or press the physical input) and then click a "
+                "button on the gamepad drawing to bind this input there."
+            )
+            card_layout = QHBoxLayout(card)
+            card_layout.setContentsMargins(8, 6, 8, 6)
+            card_layout.setSpacing(10)
+            icon = ButtonIcon(card, name or default_name_for_input(self.controller, input_index), self.controller)
+            icon.setFixedSize(48, 48)
+            icon.resizeEvent(None)
+            text_layout = QVBoxLayout()
+            text_layout.setSpacing(3)
+            title = QLabel(f"{input_id} — physical input {input_index if input_index < 100 else 'axis ' + str((input_index - 100) // 2)}", card)
+            title.setStyleSheet("font-weight: 600;")
+            combo = QComboBox(card)
+            combo.addItems(choices)
+            combo.setCurrentText(display)
+            combo.setMaximumWidth(280)
+            combo.setToolTip(
+                "Choose the semantic name for this physical input. "
+                "For generic controllers, A/B/X/Y and D-pad slots are used by the "
+                "graphical gamepad and default focus workflow."
+            )
+            qconnect(
+                combo.currentTextChanged,
+                partial(self.on_combo_changed, input_index),
+            )
+            text_layout.addWidget(title)
+            text_layout.addWidget(combo)
+            card_layout.addWidget(icon)
+            card_layout.addLayout(text_layout, 1)
+            layout.addWidget(card, row, col)
+            self.cards[input_index] = card
+            self.icons[input_index] = icon
+            self.combos[input_index] = combo
+            col += 1
+            if col == self.GRID_WIDTH:
+                col = 0
+                row += 1
+        bottom = _muted_label(self.info, layout.parentWidget())
+        layout.addWidget(bottom, row + 1, 0, 1, self.GRID_WIDTH)
+
+    def _diagram_info(self) -> dict[str, dict]:
+        info: dict[str, dict] = {}
+        selected_slot = None
+        if self.selected_input is not None:
+            selected_name = input_name_at(self.controller, self.selected_input)
+            selected_slot = canonical_slot(selected_name) if selected_name else None
+        for slot in SLOTS:
+            source = find_input_for_slot(self.controller, slot.id)
+            if source is not None:
+                name = input_name_at(self.controller, source)
+                if slot.id == self.learning_slot:
+                    state = "learning"
+                elif slot.id == selected_slot or slot.id == self._pressed_slot:
+                    state = "selected"
+                else:
+                    state = "mapped"
+                info[slot.id] = {
+                    "title": slot.short,
+                    "subtitle": input_label(source),
+                    "state": state,
+                    "tooltip": f"{slot.id}: {name}\nPhysical input: {input_label(source)}",
+                }
+            else:
+                state = "learning" if slot.id == self.learning_slot else "empty"
+                if slot.id == selected_slot:
+                    state = "selected"
+                info[slot.id] = {
+                    "title": slot.short,
+                    "subtitle": "",
+                    "state": state,
+                    "tooltip": f"{slot.id}: not mapped. Click then press a controller input.",
+                }
+        return info
+
+    def refresh_diagram(self) -> None:
+        self.diagram.set_slot_info(self._diagram_info(), self.learning_slot)
+
+    def _selected_slot(self) -> str | None:
+        if self.selected_input is None:
+            return None
+        name = input_name_at(self.controller, self.selected_input)
+        return canonical_slot(name) if name else None
+
+    def update_hint(self) -> None:
+        if self.is_generic:
+            if self.learning_slot:
+                self.hint.setText(
+                    f"Selected slot: {self.learning_slot}. Press the matching button or "
+                    "axis on your controller, or choose a physical input in the list below. "
+                    "Click the slot again to cancel."
+                )
+            elif self.selected_input is not None:
+                name = input_name_at(self.controller, self.selected_input) or default_name_for_input(
+                    self.controller, self.selected_input
+                )
+                self.hint.setText(
+                    f"Detected input {input_label(self.selected_input)} ({name}) is selected. "
+                    "Click the matching button on the gamepad drawing to bind this input "
+                    "there, or press another input. Click the same card to cancel."
+                )
+            else:
+                self.hint.setText(
+                    "Click a button on the drawing and then press its physical input, "
+                    "or press a physical input / click its card below and then click the "
+                    "matching button on the drawing. Axis inputs can be mapped to D-pad directions."
+                )
+        else:
+            self.hint.setText(
+                "This drawing shows which physical input is mapped to each standard "
+                "button. Click a slot to jump to its mapping below."
+            )
+        self.clear_button.setVisible(self.is_generic)
+        clear_slot = self.learning_slot or self._selected_slot()
+        self.clear_button.setEnabled(
+            bool(clear_slot)
+            and find_input_for_slot(self.controller, clear_slot or "") is not None
         )
-        icon.setMaximumHeight(self.icon_size)
-        return icon
 
-    def fill_grid(self, layout: QGridLayout):
-        contanki = self._parent.contanki
-        row = 1
-        col = 0
-        self.icon_size = 60 if contanki.len_buttons + contanki.len_axes < 22 else 40
-        for button in range(contanki.len_buttons):
-            if col == self.GRID_WIDTH:
-                col = 0
-                row += 1
-            icon = self.get_icon(button)
-            layout.addWidget(icon, row, col)
-            col += 1
-            layout.addWidget(self.ButtonControl(self, icon, button=button), row, col)
-            col += 1
-        for axis in range(contanki.len_axes):
-            if col == self.GRID_WIDTH:
-                col = 0
-                row += 1
-            icon = self.get_icon(axis + 200)
-            layout.addWidget(icon, row, col)
-            col += 1
-            layout.addWidget(self.ButtonControl(self, icon, axis=axis), row, col)
-            col += 1
-        row += 1
-        bottom_label = QLabel(self.info, self)
-        bottom_label.setWordWrap(True)
-        layout.addWidget(bottom_label, row, 0, 1, self.GRID_WIDTH)
+    def refresh_inputs(self) -> None:
+        for input_index, combo in self.combos.items():
+            name = input_name_at(self.controller, input_index)
+            display = name or "Not Assigned"
+            combo.blockSignals(True)
+            if combo.findText(display) < 0:
+                combo.addItem(display)
+            combo.setCurrentText(display)
+            combo.blockSignals(False)
+            self.update_icon(input_index)
 
-    def save(self):
-        """Save changes, and load them."""
+    def refresh_all(self) -> None:
+        self.refresh_inputs()
+        self.refresh_diagram()
+        self.update_hint()
+
+    def _style_card(self, input_index: int) -> None:
+        card = self.cards.get(input_index)
+        if card is not None:
+            try:
+                card.setStyleSheet(
+                    _card_style(highlight=input_index == self.selected_input)
+                )
+            except RuntimeError:
+                pass
+
+    def _apply_card_styles(self) -> None:
+        for input_index in self.cards:
+            self._style_card(input_index)
+
+    def _flash_card(self, input_index: int) -> None:
+        card = self.cards.get(input_index)
+        if card is None:
+            return
+        self.scroll.ensureWidgetVisible(card)
+        card.setStyleSheet(_card_style(highlight=True))
+        QTimer.singleShot(700, lambda idx=input_index: self._style_card(idx))
+
+    def _refresh_dpad_flags(self) -> None:
+        self.controller.dpad_buttons = self.controller.get_dpad_buttons()
+        names = set(self.controller.buttons.values())
+        self.controller.has_dpad = self.controller.dpad_buttons is not None or bool(
+            names & {"D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"}
+        )
+
+    def _update_axis_name(self, axis: int) -> None:
+        neg = self.controller.axis_buttons.get(axis * 2, "")
+        pos = self.controller.axis_buttons.get(axis * 2 + 1, "")
+        names = {neg, pos}
+        if names & {"D-Pad Left", "D-Pad Right"}:
+            self.controller.axes[axis] = "D-Pad Horizontal"
+        elif names & {"D-Pad Up", "D-Pad Down"}:
+            self.controller.axes[axis] = "D-Pad Vertical"
+
+    def _clear_input(self, input_index: int) -> None:
+        old_name = input_name_at(self.controller, input_index)
+        if self.selected_input == input_index:
+            self.selected_input = None
+        set_input_name(
+            self.controller,
+            input_index,
+            default_name_for_input(self.controller, input_index),
+        )
+        profile = self._parent.get_profile()
+        if profile is not None:
+            for key in list(profile.bindings):
+                if key[1] == input_index:
+                    del profile.bindings[key]
+            if input_index >= 100:
+                self._update_axis_name((input_index - 100) // 2)
+        self._refresh_dpad_flags()
+        self._dirty = True
+        self.refresh_all()
+        self._apply_card_styles()
+        self._sync_other_pages()
+
+    def _sync_other_pages(self) -> None:
+        try:
+            self._parent.options_page.axis_roles.setup()
+            self._parent.options_page.quick_select.setup()
+            self._parent.controls_page.update_tabs()
+        except Exception:
+            pass
+
+    def assign_slot(self, slot_id: str, input_index: int, selected: bool = False) -> None:
+        """Assign a physical input (button or axis direction) to a graph slot."""
+        if slot_id not in MAPPING_SLOTS or input_index < 0:
+            return
+        if input_index >= 100 and slot_id not in (
+            "D-Pad Up",
+            "D-Pad Down",
+            "D-Pad Left",
+            "D-Pad Right",
+        ):
+            self.hint.setText(
+                "Axis inputs can only be mapped to D-pad slots. Choose a button for "
+                f"{slot_id}, or select D-pad Up/Down/Left/Right."
+            )
+            return
+        old_name = input_name_at(self.controller, input_index)
+        existing = find_input_for_slot(self.controller, slot_id)
+        if existing == input_index:
+            self.learning_slot = None
+            self.selected_input = None
+            self.refresh_all()
+            return
+        set_input_name(self.controller, input_index, slot_id)
+        if existing is not None:
+            old_slot = canonical_slot(old_name) if old_name else None
+            if (
+                old_slot
+                and old_name
+                and not old_name.startswith(("Button ", "Axis "))
+            ):
+                set_input_name(self.controller, existing, old_name)
+            else:
+                set_input_name(
+                    self.controller,
+                    existing,
+                    default_name_for_input(self.controller, existing),
+                )
+            if existing >= 100:
+                self._update_axis_name((existing - 100) // 2)
+        profile = self._parent.get_profile()
+        if profile is not None:
+            for key in list(profile.bindings):
+                if key[1] == input_index:
+                    del profile.bindings[key]
+            if input_index < 100:
+                action = SLOT_DEFAULT_ACTION.get(slot_id, "")
+                if action:
+                    profile.update_binding("all", input_index, action)
+            else:
+                axis = (input_index - 100) // 2
+                profile.axes_bindings[axis] = "Focus"
+                self._update_axis_name(axis)
+            if existing is not None:
+                existing_name = input_name_at(self.controller, existing)
+                existing_slot = canonical_slot(existing_name) if existing_name else None
+                for key in list(profile.bindings):
+                    if key[1] == existing:
+                        del profile.bindings[key]
+                if existing_slot and existing < 100:
+                    action = SLOT_DEFAULT_ACTION.get(existing_slot, "")
+                    if action:
+                        profile.update_binding("all", existing, action)
+        self._refresh_dpad_flags()
+        self.learning_slot = None
+        self.selected_input = None
+        self._pressed_slot = None
+        self._dirty = True
+        self.refresh_all()
+        self._apply_card_styles()
+        self._sync_other_pages()
+
+    def select_input(self, input_index: int) -> None:
+        """Select a detected physical input for input-first graphical rebinding."""
+        if not self.is_generic or input_index not in self.cards:
+            return
+        self.learning_slot = None
+        self._pressed_slot = None
+        self.selected_input = (
+            None if self.selected_input == input_index else input_index
+        )
+        self._apply_card_styles()
+        self.refresh_diagram()
+        self.update_hint()
+
+    def on_combo_changed(self, input_index: int, text: str) -> None:
+        name = "" if text in ("", "Not Assigned") else text
+        if self.is_generic:
+            if not name:
+                self._clear_input(input_index)
+                return
+            slot = canonical_slot(name)
+            if slot is None or slot not in MAPPING_SLOTS:
+                self.refresh_inputs()
+                return
+            self.assign_slot(slot, input_index)
+            return
+        set_input_name(self.controller, input_index, name)
+        self._dirty = True
+        self.update_icon(input_index)
+        self.refresh_diagram()
+
+    def on_slot_clicked(self, slot_id: str) -> None:
+        if not self.is_generic:
+            source = find_input_for_slot(self.controller, slot_id)
+            if source is not None:
+                self._flash_card(source)
+            return
+        if slot_id not in MAPPING_SLOTS:
+            return
+        if self.selected_input is not None:
+            self.assign_slot(slot_id, self.selected_input)
+            return
+        self.learning_slot = None if self.learning_slot == slot_id else slot_id
+        self.refresh_diagram()
+        self.update_hint()
+
+    def clear_selected_slot(self) -> None:
+        slot_id = self.learning_slot or self._selected_slot()
+        if not slot_id:
+            return
+        source = find_input_for_slot(self.controller, slot_id)
+        if source is not None:
+            self._clear_input(source)
+        self.learning_slot = None
+        self.selected_input = None
+        self.refresh_all()
+        self._apply_card_styles()
+
+    def on_controller_input(self, input_index: int, pressed: bool) -> bool:
+        """Highlight a pressed input and optionally select it for rebinding.
+
+        Returns True when the physical button press was consumed by the mapping
+        page so Contanki does not also run its normal action in the dialog.
+        """
+        if not pressed:
+            if self._pressed_slot is not None:
+                self._pressed_slot = None
+                self.refresh_diagram()
+            return False
+        if self.learning_slot is not None:
+            self._flash_card(input_index)
+            self.assign_slot(self.learning_slot, input_index)
+            return True
+        if input_index >= 100:
+            # Axis movement is also pointer movement; do not treat a moving
+            # stick as a rebinding selection unless a slot is learning.
+            return False
+        self._flash_card(input_index)
+        name = input_name_at(self.controller, input_index)
+        profile = self._parent.get_profile()
+        action = (
+            profile.get("config", input_index) if profile is not None else ""
+        )
+        if action == "Click":
+            self.refresh_diagram()
+            return False
+        self._pressed_slot = canonical_slot(name) if name else None
+        if self.is_generic:
+            self.selected_input = input_index
+            self._pressed_slot = None
+            self._apply_card_styles()
+            self.update_hint()
+        self.refresh_diagram()
+        return True
+
+    def _prepare_controller_for_save(self) -> None:
+        name = self.controller_name.toPlainText().strip() or self.controller.name
+        if name == self.controller.parent.name or name in DEFAULT_CONTROLLERS:
+            if not name.endswith(" (Custom)"):
+                name += " (Custom)"
+        self.controller.name = name
         self.controller.is_custom = True
-        self.controller.name = self.controller_name.toPlainText()
-        if self.controller.name in DEFAULT_CONTROLLERS:
-            self.controller.name += " (Custom)"
+
+    def _write_controller(self) -> None:
+        self._prepare_controller_for_save()
         with open(dbg(self.path), "w", encoding="utf8") as file:
             file.write(self.controller.to_json())
-        self._parent._profile.controller = self.controller
+        profile = self._parent.get_profile()
+        if profile is not None:
+            profile.controller = self.controller
+        self._dirty = False
+
+    def apply_changes(self) -> None:
+        if self._dirty:
+            self._write_controller()
+
+    def save(self) -> None:
+        """Save changes to a custom controller file and reload the page."""
+        self._write_controller()
         self._parent.reload()
 
-    def delete(self):
+    def delete(self) -> None:
         """Delete the current controller."""
         if os.path.exists(self.path):
             os.remove(self.path)
         self._parent.reload()
 
     @property
-    def path(self):
+    def path(self) -> str:
         """Return the path to the current controller."""
         return os.path.join(
             user_files_path,
             "custom_controllers",
             slugify(self.controller.name) + ".json",
         )
-
-    class ButtonControl(QComboBox):
-        """Shows control binding options for a single button index."""
-
-        def __init__(
-            self,
-            parent: ControllerPage,
-            icon: ButtonIcon,
-            button: int | None = None,
-            axis: int | None = None,
-        ) -> None:
-            super().__init__(parent)
-            self._parent = parent
-            self.is_button = button is not None
-            self.icon = icon
-            self.setFixedHeight(30)
-            if button is not None:
-                self.index = button
-            elif axis is not None:
-                self.index = axis
-            else:
-                raise ValueError("Must provide either button or axis")
-            self.addItem("Not Assigned")
-            items_to_add = (
-                self._parent.controller.parent.buttons
-                if self.is_button
-                else self._parent.controller.parent.axes
-            )
-            items_to_assign = (
-                self._parent.controller.buttons
-                if self.is_button
-                else self._parent.controller.axes
-            )
-            self.addItems(items_to_add.values())
-            if self.index in items_to_assign:
-                self.setCurrentText(items_to_assign[self.index])
-            else:
-                self.setCurrentText("Not Assigned")
-            for i in range(self.count() - 1):
-                i += 1
-                self.setItemIcon(
-                    i,
-                    QIcon(get_button_icon(self._parent.controller, self.itemText(i))),
-                )
-            self.setToolTip(
-                "Assign the name of this physical button/axis. The flashing icon shows "
-                "the input currently pressed on your controller."
-            )
-            self.currentIndexChanged.connect(self.update_control)
-            self.update_control()
-
-        def update_control(self):
-            """Update the button icon and dropdown."""
-            layout = self._parent.layout()
-            if layout is None:
-                return
-            assignment = self.currentText()
-            if assignment == "Not Assigned":
-                assignment = ""
-            if assignment and self.is_button:
-                self._parent.controller.buttons[self.index] = assignment
-            elif assignment:
-                self._parent.controller.axes[self.index] = assignment
-            elif self.is_button and self.index in self._parent.controller.buttons:
-                del self._parent.controller.buttons[self.index]
-            elif self.index in self._parent.controller.axes:
-                del self._parent.controller.axes[self.index]
-            new_icon = self._parent.get_icon(
-                self.index if self.is_button else self.index + 200
-            )
-            layout.replaceWidget(self.icon, new_icon)
-            self.icon.deleteLater()
-            self.icon = new_icon

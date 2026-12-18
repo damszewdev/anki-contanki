@@ -28,6 +28,7 @@ E2E_DIR = Path(__file__).resolve().parent
 AGENT = E2E_DIR / "agent.py"
 AGENT_SETTINGS = E2E_DIR / "agent_settings.py"
 AGENT_POPUPS = E2E_DIR / "agent_popups.py"
+AGENT_MAPPING = E2E_DIR / "agent_mapping.py"
 VIRTUAL = E2E_DIR / "virtual_device.py"
 
 ANKI_PYTHON = os.environ.get(
@@ -103,10 +104,16 @@ class E2E:
     def __init__(self, config: dict, agent: Path, extra_env: dict | None = None) -> None:
         self.config = config
         self.gamepad = Virtual("gamepad", config)
-        self.tablet = Virtual("tablet")
+        self.screen_geom = self._kwin_screens()[0] if self._kwin_screens() else (0, 0, 1080, 1920)
+        self.tablet_max_x = max(1, int(self.screen_geom[2]) - 1)
+        self.tablet_max_y = max(1, int(self.screen_geom[3]) - 1)
+        self.tablet = Virtual(
+            "tablet", {"max_x": self.tablet_max_x, "max_y": self.tablet_max_y}
+        )
         env = os.environ.copy()
         env["DEBUG"] = "1"
         env["CONTANKI_TEST_SCRIPT"] = str(agent)
+        env.setdefault("CONTANKI_PREFER_CONTROLLER", config.get("name", ""))
         if extra_env:
             env.update(extra_env)
         self.log_path = Path(tempfile.mkstemp(prefix="contanki_e2e_", suffix=".log")[1])
@@ -119,7 +126,11 @@ class E2E:
             start_new_session=True,
         )
         self.wait_log("Starting main loop", timeout=40)
-        time.sleep(0.7)
+        for _ in range(15):
+            time.sleep(0.2)
+            if self.window_geometry() is not None:
+                break
+        time.sleep(0.3)
         self.focus()
         time.sleep(0.3)
 
@@ -137,25 +148,11 @@ class E2E:
             time.sleep(0.1)
         return False
 
-    def focus(self) -> None:
-        geometry = self.window_geometry() or (0, 0, 1080, 1920)
-        x, y, w, _h = geometry
-        self.tablet.cmd(f"c {int(x + w / 2)} {int(y + 15)}")
-        time.sleep(0.35)
-
-    def window_geometry(self) -> tuple[int, int, int, int] | None:
+    def _kwin_script(self, code: str, marker: str) -> list[str]:
         if shutil.which("busctl") is None:
-            return None
-        script = f"""
-        for (const c of workspace.windowList()) {{
-            if (c.pid === {self.anki.pid} || (c.caption || "").includes("Anki")) {{
-                const g = c.frameGeometry;
-                console.error("E2EGEO " + JSON.stringify({{caption: c.caption, pid: c.pid, x: g.x, y: g.y, w: g.width, h: g.height}}));
-            }}
-        }}
-        """
-        path = "/tmp/contanki_e2e_geo.js"
-        Path(path).write_text(script)
+            return []
+        path = f"/tmp/contanki_e2e_{time.time_ns()}.js"
+        Path(path).write_text(code)
         subprocess.run(
             ["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", "s", path],
             capture_output=True,
@@ -164,22 +161,96 @@ class E2E:
             ["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start"],
             capture_output=True,
         )
-        time.sleep(0.4)
+        time.sleep(0.35)
         out = subprocess.run(
-            ["journalctl", "--user", "--since", "2 sec ago", "--no-pager"],
+            ["journalctl", "--user", "--since", "1 sec ago", "--no-pager"],
             capture_output=True,
             text=True,
         ).stdout
-        for line in reversed(out.splitlines()):
-            if "E2EGEO " not in line:
-                continue
+        lines = []
+        for line in out.splitlines():
+            if marker in line:
+                lines.append(line.split(marker, 1)[1].strip())
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
+        return lines
+
+    def _kwin_screens(self) -> list[tuple[int, int, int, int]]:
+        lines = self._kwin_script(
+            "for (const s of workspace.screens) { const g = s.geometry; console.error('E2ESC ' + JSON.stringify({x:g.x,y:g.y,w:g.width,h:g.height})); }",
+            "E2ESC ",
+        )
+        screens = []
+        for line in lines:
             try:
-                data = json.loads(line.split("E2EGEO ", 1)[1])
+                data = json.loads(line)
+                screens.append((int(data["x"]), int(data["y"]), int(data["w"]), int(data["h"])))
+            except Exception:
+                continue
+        return screens
+
+    def screen_for_point(self, x: int, y: int) -> tuple[int, int, int, int] | None:
+        for screen in self._kwin_screens():
+            sx, sy, sw, sh = screen
+            if sx <= x < sx + sw and sy <= y < sy + sh:
+                return screen
+        return None
+
+    def focus(self) -> None:
+        self._kwin_script(
+            f"""
+            for (const c of workspace.windowList()) {{
+                if (c.pid === {self.anki.pid}) {{
+                    try {{ c.minimized = false; }} catch(e) {{}}
+                    try {{ workspace.activeWindow = c; }} catch(e) {{}}
+                    try {{ if (typeof c.activate === "function") c.activate(); }} catch(e) {{}}
+                }}
+            }}
+            """,
+            "E2EACT ",
+        )
+        geometry = self.window_geometry()
+        if geometry is not None:
+            x, y, w, h = geometry
+            screen = self.screen_for_point(int(x + w / 2), int(y + h / 2))
+            if screen is None:
+                screen = (0, 0, self.tablet_max_x + 1, self.tablet_max_y + 1)
+            sx, sy, sw, sh = screen
+            local_x = (x + w / 2 - sx) * self.tablet_max_x / max(1, sw)
+            local_y = (y + 15 - sy) * self.tablet_max_y / max(1, sh)
+            self.tablet.cmd(f"c {int(round(local_x))} {int(round(local_y))}")
+        else:
+            self.tablet.cmd(
+                f"c {self.tablet_max_x // 2} {min(15, self.tablet_max_y)}"
+            )
+        time.sleep(0.35)
+
+    def window_geometry(self) -> tuple[int, int, int, int] | None:
+        lines = self._kwin_script(
+            f"""
+            for (const c of workspace.windowList()) {{
+                if (c.pid === {self.anki.pid} || (c.caption || "").includes("Anki")) {{
+                    const g = c.frameGeometry;
+                    console.error("E2EGEO " + JSON.stringify({{caption: c.caption, pid: c.pid, x: g.x, y: g.y, w: g.width, h: g.height}}));
+                }}
+            }}
+            """,
+            "E2EGEO ",
+        )
+        candidates = []
+        for line in lines:
+            try:
+                data = json.loads(line)
             except json.JSONDecodeError:
                 continue
             if data.get("pid") == self.anki.pid or "Anki" in (data.get("caption") or ""):
-                return int(data["x"]), int(data["y"]), int(data["w"]), int(data["h"])
-        return None
+                candidates.append(data)
+        if not candidates:
+            return None
+        data = max(candidates, key=lambda d: int(d["w"]) * int(d["h"]))
+        return int(data["x"]), int(data["y"]), int(data["w"]), int(data["h"])
 
     def latest(self) -> dict | None:
         for line in reversed(self.read_log().splitlines()):
@@ -232,9 +303,12 @@ class E2E:
 
     def connect(self, button: int = 5) -> dict | None:
         for _ in range(30):
+            state = self.latest()
+            if not (state and state.get("active")):
+                self.focus()
             self.press(button, 0.06)
             state = self.wait_state(lambda s: s["connected"] and s["active"], timeout=0.4)
-            if state and state["connected"]:
+            if state and state["connected"] and state.get("active"):
                 # The JS poller starts 500 ms after the connection handshake.
                 time.sleep(0.7)
                 self.center_axes()
@@ -316,6 +390,24 @@ class E2E:
             time.sleep(0.1)
         return self.popup_state()
 
+    def map_state(self) -> dict | None:
+        for line in reversed(self.read_log().splitlines()):
+            if line.startswith("MAP: "):
+                try:
+                    return json.loads(line[len("MAP: "):])
+                except json.JSONDecodeError:
+                    pass
+        return None
+
+    def wait_map(self, predicate, timeout: float = 8) -> dict | None:
+        end = time.time() + timeout
+        while time.time() < end:
+            state = self.map_state()
+            if state is not None and predicate(state):
+                return state
+            time.sleep(0.1)
+        return self.map_state()
+
     def contains_traceback(self) -> bool:
         text = self.read_log()
         return any(
@@ -351,7 +443,9 @@ def scenario_xbox_wayland() -> None:
         check(bool(state and state["profile"] == "Xbox 360"), "Xbox 360 profile selected")
 
         # Pointer fallback: move the virtual cursor with the right stick and click.
-        moved = e2e.move_pointer_to((104, 239), 3, 4)
+        target = state.get("deck_target") if state else None
+        check(bool(target), "deck link target located")
+        moved = e2e.move_pointer_to(tuple(target), 3, 4) if target else None
         check(bool(moved and moved["visible"]), "virtual cursor moves with right stick")
         e2e.press(10)
         state = e2e.wait_state(lambda s: s["state"] == "overview", timeout=4)
@@ -440,6 +534,164 @@ def scenario_generic_wayland() -> None:
     finally:
         e2e.close()
 
+
+
+
+def scenario_graphical_mapping() -> None:
+    def input_label(index: int) -> str:
+        return f"B{index}"
+
+    log("Scenario: graphical gamepad mapping for a generic controller")
+    e2e = E2E(GENERIC_RAW, AGENT_MAPPING)
+    try:
+        state = None
+        for _ in range(80):
+            state = e2e.map_state()
+            if (
+                state
+                and state.get("connected")
+                and state.get("phase") == "config"
+                and state.get("dialog_visible")
+                and state.get("targets")
+            ):
+                break
+            if not (state and state.get("connected")):
+                e2e.press(5, 0.06)
+            elif state.get("active") is None:
+                e2e.focus()
+            time.sleep(0.15)
+        check(bool(state and state["dialog_visible"]), "config dialog opened")
+        check(bool(state and state.get("is_generic")), "generic controller mapping page active")
+        check(bool(state and state.get("targets")), "graphical gamepad exposes clickable slots")
+        e2e.center_axes()
+        time.sleep(0.4)
+
+        mappings = [
+            ("A", 0),
+            ("B", 1),
+            ("X", 2),
+            ("Y", 3),
+            ("D-Pad Up", 4),
+            ("D-Pad Down", 5),
+            ("D-Pad Left", 6),
+            ("D-Pad Right", 7),
+            ("Start", 8),
+            ("Back", 9),
+        ]
+
+        def point_to_slot(slot_name: str) -> None:
+            current = e2e.wait_map(
+                lambda s: s["dialog_visible"] and slot_name in s.get("targets", {}),
+                timeout=3,
+            )
+            time.sleep(0.15)
+            target = current["targets"][slot_name]
+            e2e.move_pointer_to(
+                (int(target[0]), int(target[1])),
+                2,
+                3,
+                state_getter=e2e.map_state,
+            )
+
+        def click_slot(slot_name: str) -> None:
+            point_to_slot(slot_name)
+            e2e.press(11, 0.12)
+            e2e.wait_map(lambda s: s.get("learning") == slot_name, timeout=3)
+
+        for slot_name, physical_index in mappings:
+            click_slot(slot_name)
+            state = e2e.wait_map(lambda s: s.get("learning") == slot_name, timeout=3)
+            ok_select = bool(state and state.get("learning") == slot_name)
+            e2e.press(physical_index, 0.15)
+            state = e2e.wait_map(
+                lambda s: s.get("learning") is None
+                and s.get("slots", {}).get(slot_name) == input_label(physical_index),
+                timeout=3,
+            )
+            ok_map = bool(
+                state
+                and state.get("learning") is None
+                and state.get("slots", {}).get(slot_name) == input_label(physical_index)
+            )
+            check(ok_select and ok_map, f"{slot_name} mapped from physical button {physical_index}")
+
+        # Input-first rebinding: press a physical input, then click its graphic slot.
+        e2e.press(10, 0.15)
+        state = e2e.wait_map(lambda s: s.get("selected_input") == 10, timeout=3)
+        check(
+            bool(state and state.get("selected_input") == 10 and state.get("dialog_visible")),
+            "physical button press selects the detected input without closing dialog",
+        )
+        point_to_slot("Left Shoulder")
+        e2e.press(11, 0.12)
+        state = e2e.wait_map(
+            lambda s: s.get("selected_input") is None
+            and s.get("learning") is None
+            and s.get("slots", {}).get("Left Shoulder") == "B10",
+            timeout=3,
+        )
+        check(
+            bool(
+                state
+                and state.get("selected_input") is None
+                and state.get("slots", {}).get("Left Shoulder") == "B10"
+            ),
+            "detected input rebound to clicked graphic slot",
+        )
+
+        # Map an axis direction to a D-pad slot as well.
+        click_slot("D-Pad Up")
+        e2e.gamepad.cmd("a 1 0")
+        time.sleep(0.15)
+        state = e2e.wait_map(
+            lambda s: s.get("learning") is None
+            and s.get("slots", {}).get("D-Pad Up") == "A1-",
+            timeout=3,
+        )
+        e2e.gamepad.cmd("a 1 128")
+        check(
+            bool(state and state.get("slots", {}).get("D-Pad Up") == "A1-"),
+            "axis direction mapped to D-Pad Up slot",
+        )
+        check(
+            bool(
+                state
+                and state.get("profile_axes", {}).get("1") == "Focus"
+                and state.get("axis_names", {}).get("1") == "D-Pad Vertical"
+            ),
+            "axis role switched to Focus and axis named D-Pad Vertical",
+        )
+
+        # Save the configuration with the virtual pointer.
+        state = e2e.wait_map(lambda s: bool(s.get("save_target")), timeout=2)
+        target = state["save_target"]
+        e2e.move_pointer_to(
+            (int(target[0]), int(target[1])), 2, 3, state_getter=e2e.map_state
+        )
+        e2e.press(11, 0.12)
+        state = e2e.wait_map(
+            lambda s: not s["dialog_visible"] and s["phase"] == "live", timeout=5
+        )
+        check(bool(state and not state["dialog_visible"]), "Save closes config dialog")
+        check(
+            bool(state and state.get("profile_controller", "").endswith("(Custom)")),
+            f"mapped generic controller saved as custom ({state.get('profile_controller') if state else ''})",
+        )
+        built_in_dir = ADDON / "user_files" / "custom_controllers"
+        saved_files = [p for p in built_in_dir.glob("*.json")]
+        check(bool(saved_files), "custom controller JSON written to disk")
+
+        # Use the newly mapped rule: physical button 5 = D-Pad Down selects a deck,
+        # physical button 0 = A opens it.
+        e2e.press(5, 0.15)
+        state = e2e.wait_map(lambda s: bool(s.get("focus")), timeout=3)
+        check(bool(state and state.get("focus")), "mapped D-pad moves focus in Anki")
+        e2e.press(0, 0.15)
+        state = e2e.wait_map(lambda s: s.get("app_state") == "overview", timeout=4)
+        check(bool(state and state.get("app_state") == "overview"), "mapped A activates focused deck")
+        check(not e2e.contains_traceback(), "no Python errors in Anki log")
+    finally:
+        e2e.close()
 
 
 def scenario_popups() -> None:
@@ -621,6 +873,7 @@ def main() -> int:
         for scenario in (
             scenario_xbox_wayland,
             scenario_generic_wayland,
+            scenario_graphical_mapping,
             scenario_popups,
             scenario_settings,
         ):

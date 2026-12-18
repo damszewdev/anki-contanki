@@ -104,11 +104,11 @@ def gamepad(config: dict) -> None:
             print("OK", flush=True)
 
 
-def tablet() -> None:
+def tablet(max_x: int = 1079, max_y: int = 1919) -> None:
     caps = {
         e.EV_ABS: [
-            (e.ABS_X, AbsInfo(0, 0, 1079, 0, 0, 10)),
-            (e.ABS_Y, AbsInfo(0, 0, 1919, 0, 0, 10)),
+            (e.ABS_X, AbsInfo(0, 0, max_x, 0, 0, 10)),
+            (e.ABS_Y, AbsInfo(0, 0, max_y, 0, 0, 10)),
             (e.ABS_PRESSURE, AbsInfo(0, 0, 255, 0, 0, 0)),
         ],
         e.EV_KEY: [e.BTN_TOOL_PEN, e.BTN_TOUCH, e.BTN_STYLUS, e.BTN_STYLUS2],
@@ -159,6 +159,7 @@ if __name__ == "__main__":
     if mode == "gamepad":
         gamepad(json.loads(sys.argv[2]))
     elif mode == "tablet":
-        tablet()
+        config = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
+        tablet(int(config.get("max_x", 1079)), int(config.get("max_y", 1919)))
     else:
         raise SystemExit(f"unknown mode: {mode}")

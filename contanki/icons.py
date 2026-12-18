@@ -35,7 +35,7 @@ def controller_style(controller: Controller) -> str:
     if name == "Steam Controller":
         return "steam"
     if name.startswith("Generic Gamepad Raw"):
-        return "generic"
+        return "xbox"
     if name.startswith(("8BitDo", "Xbox", "Generic Gamepad")) or name == "Super Nintendo":
         return "xbox"
     return "xbox"

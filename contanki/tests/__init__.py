@@ -21,6 +21,7 @@ def run_tests():
     from . import (
         test_controller,
         test_icons,
+        test_mapping,
         test_navigation,
         test_pointer,
         test_profile,

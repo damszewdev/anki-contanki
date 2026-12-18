@@ -91,6 +91,8 @@ class Profile:
 
     def get(self, state: State, button: int) -> str:
         """Returns the action for a button or axis."""
+        if state == "config":
+            state = "dialog"
         return (
             self.bindings[(state, button)]
             or state in ("question", "answer")
@@ -287,7 +289,7 @@ def _adapt_generic_profile(
     bindings = {}
     for i in range(axes):
         if axes <= 2:
-            bindings[i] = "Buttons"
+            bindings[i] = "Focus"
         elif i < len(roles):
             bindings[i] = profile.axes_bindings.get(i) or roles[i]
         else:

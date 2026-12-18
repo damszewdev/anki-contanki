@@ -215,23 +215,11 @@ class Controller:
     # FIXME: Needs to handle axis dpads
     def get_dpad_buttons(self) -> tuple[int, int, int, int] | None:
         """Get the indicies of the D-pad buttons."""
-        if not self.has_dpad:
-            return None
         indicies, buttons = zip(*self.buttons.items())
-        if (
-            "D-Pad Up" in buttons
-            and "D-Pad Down" in buttons
-            and "D-Pad Left" in buttons
-            and "D-Pad Right" in buttons
-        ):
-            return (
-                indicies[buttons.index("D-Pad Up")],
-                indicies[buttons.index("D-Pad Down")],
-                indicies[buttons.index("D-Pad Left")],
-                indicies[buttons.index("D-Pad Right")],
-            )
-        else:
-            return None
+        names = ("D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right")
+        if all(name in buttons for name in names):
+            return tuple(indicies[buttons.index(name)] for name in names)  # type: ignore[return-value]
+        return None
 
     def get_stick_button(self) -> int | None:
         """Get the index of the stick button."""

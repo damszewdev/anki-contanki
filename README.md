@@ -42,7 +42,7 @@ add-on for reviewing cards with a gamepad or other controller.
 - **Smaller codebase and dependencies.** No third-party Python packages, no
   TOML dependency, no telemetry/upload requests, unused icon folders and old
   reference images removed.
-- **Tests and emulation.** 42 in-Anki unit tests plus an end-to-end suite that
+- **Tests and emulation.** 45 in-Anki unit tests plus an end-to-end suite that
   drives real Anki on Wayland using virtual uinput controllers (Xbox 360/XInput
   and generic raw devices) and checks focus selection, cursor fallback, click,
   scroll, quick select, overlay, popup windows/dialogs, settings saving and
@@ -110,8 +110,8 @@ DEBUG=1 anki -p AI
 The suite covers controller identification (including 8BitDo, Joy-Con and
 generic fallbacks), profiles, config/settings reading and writing, option/action
 description coverage, action and quick-select coverage, spatial focus
-navigation maths, Qt focus activation, all Kenney icon mappings, and virtual
-pointer/click behaviour.
+navigation maths, Qt focus activation, all Kenney icon mappings, graphical
+gamepad hit-testing/mapping helpers, and virtual pointer/click behaviour.
 
 ### End-to-end Wayland tests
 
@@ -123,6 +123,9 @@ through a virtual tablet device, and verifies:
 - virtual pointer movement, click and quick select/overlay;
 - long-card scrolling and card flip;
 - generic raw controller creation and input;
+- graphical gamepad mapping for generic controllers: slot-first and input-first
+  rebinding, D-pad and axis-direction assignment, saving a custom controller
+  and using the new bindings in Anki;
 - popup windows: Qt dialog focus/activation, pointer click in a dialog, combo
   box popup, `QMenu`, `QMessageBox` and real Anki Preferences (opened and closed
   with the Escape binding);

@@ -5,7 +5,7 @@ Loaded through CONTANKI_TEST_SCRIPT when DEBUG=1 is set.
 
 import os
 
-from aqt.qt import QTimer, QWebEngineView
+from aqt.qt import QPoint, QTimer, QWebEngineView
 
 from contanki.pointer import wayland_pointer
 
@@ -34,11 +34,13 @@ def state():
         "scroll_height": _scroll[1],
         "viewport": _scroll[2],
         "focus": [entry for entry in _focus.values() if entry],
+        "deck_target": _deck_target,
     }
 
 
 _scroll = [0, 0, 0]
 _focus: dict[str, dict | None] = {}
+_deck_target: list[int] | None = None
 
 
 def read_scroll() -> None:
@@ -52,6 +54,41 @@ def read_scroll() -> None:
         )
     except Exception:
         pass
+
+
+def read_deck_target() -> None:
+    try:
+        view = mw.web
+        if view is None:
+            return
+        js = (
+            "(() => { const a = document.querySelector('.deck a');"
+            " if (!a) return null;"
+            " const r = a.getBoundingClientRect();"
+            " return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2,"
+            " window.innerWidth, window.innerHeight]); })()"
+        )
+        view.page().runJavaScript(js, lambda result: _store_deck_target(result, view))
+    except Exception:
+        pass
+
+
+def _store_deck_target(result, view) -> None:
+    global _deck_target
+    try:
+        import json
+
+        values = json.loads(result) if result else None
+        if not values:
+            _deck_target = None
+            return
+        cx, cy, inner_w, inner_h = values
+        local_x = int(cx * view.width() / max(1, inner_w))
+        local_y = int(cy * view.height() / max(1, inner_h))
+        point = view.mapTo(view.window(), QPoint(local_x, local_y))
+        _deck_target = [point.x(), point.y()]
+    except Exception:
+        _deck_target = None
 
 
 def read_focus() -> None:
@@ -101,6 +138,8 @@ def tick() -> None:
         inject_long_card()
         read_scroll()
         read_focus()
+        if mw.state == "deckBrowser":
+            read_deck_target()
         if mw.contanki.connected:
             print("E2E:", __import__("json").dumps(state()), flush=True)
     except Exception as exc:
