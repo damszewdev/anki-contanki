@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from aqt.qt import QPointF, QWidget
+from aqt.qt import QApplication, QPointF, QWidget
 
 from ..config import ControllerPage
 from ..controller import Controller
@@ -143,12 +143,25 @@ def test_controller_page_graphical_rebinding():
     assert c.buttons[1] == "Left Shoulder"
     assert profile.get("all", 1) == "Undo"
 
-    # Clicking an unmapped slot enters slot-first learning mode.
+    # Clicking an unmapped slot opens an inline mouse-only picker.
     page.on_slot_clicked("X")
     assert page.learning_slot == "X"
-    page.on_controller_input(3, True)
+    assert not page.picker_row.isHidden()
+    assert "Physical input for X" in page.picker_label.text()
+    picker_index = page.picker_combo.findData(3)
+    assert picker_index > 0
+    page.picker_combo.setCurrentIndex(picker_index)
+    page._on_picker_activated(picker_index)
+    QApplication.processEvents()
     assert page.learning_slot is None
+    assert page.picker_row.isHidden()
     assert c.buttons[3] == "X"
+
+    # The picker for a D-pad slot also offers axis directions.
+    page.on_slot_clicked("D-Pad Up")
+    assert any(page.picker_combo.itemData(i) == 100 for i in range(page.picker_combo.count()))
+    page._cancel_slot()
+    assert page.learning_slot is None
 
     # D-pad buttons on a generic controller are recognised as a D-pad.
     for button, slot in zip((4, 5, 6, 7), ("D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right")):

@@ -124,8 +124,8 @@ through a virtual tablet device, and verifies:
 - long-card scrolling and card flip;
 - generic raw controller creation and input;
 - graphical gamepad mapping for generic controllers: slot-first and input-first
-  rebinding, D-pad and axis-direction assignment, saving a custom controller
-  and using the new bindings in Anki;
+  rebinding, a mouse-only inline input picker, D-pad and axis-direction
+  assignment, saving a custom controller and using the new bindings in Anki;
 - popup windows: Qt dialog focus/activation, pointer click in a dialog, combo
   box popup, `QMenu`, `QMessageBox` and real Anki Preferences (opened and closed
   with the Escape binding);

@@ -173,7 +173,7 @@ def _card_style(highlight: bool = False) -> str:
     else:
         width = 1
     return (
-        f"QFrame#bindingCard, QFrame#controllerCard {{ background: {bg};"
+        f"QFrame#bindingCard, QFrame#controllerCard, QFrame#pickerRow {{ background: {bg};"
         f" border: {width}px solid {border}; border-radius: 6px; }}"
     )
 
@@ -1411,9 +1411,9 @@ class ControllerPage(QWidget):
     info = (
         "Use this page to give physical buttons clear names and bind them to the "
         "standard gamepad layout. Press a button to see where it is mapped. For a "
-        "generic gamepad you can either click a slot on the drawing and then press "
-        "the physical button, or press a physical button first and then click its "
-        "place on the drawing."
+        "generic gamepad click a button on the drawing and pick its physical input "
+        "from the picker below, or press a physical button and then click its place "
+        "on the drawing. Everything can be done with the mouse alone."
     )
     GRID_WIDTH = 2
 
@@ -1426,6 +1426,7 @@ class ControllerPage(QWidget):
         self.is_generic = controller.name.startswith("Generic Gamepad")
         self.learning_slot: str | None = None
         self.selected_input: int | None = None
+        self._picker_slot: str | None = None
         self._pressed_slot: str | None = None
         self._dirty = False
         self.cards: dict[int, QFrame] = {}
@@ -1462,6 +1463,29 @@ class ControllerPage(QWidget):
         )
         hint_row.addWidget(self.clear_button)
         layout.addLayout(hint_row)
+
+        self.picker_row = QFrame(self)
+        self.picker_row.setObjectName("pickerRow")
+        self.picker_row.setStyleSheet(_card_style())
+        picker_layout = QHBoxLayout(self.picker_row)
+        picker_layout.setContentsMargins(10, 8, 10, 8)
+        picker_layout.setSpacing(8)
+        self.picker_label = QLabel("Physical input:", self.picker_row)
+        self.picker_label.setStyleSheet("font-weight: 600;")
+        picker_layout.addWidget(self.picker_label)
+        self.picker_combo = QComboBox(self.picker_row)
+        self.picker_combo.setMinimumWidth(280)
+        self.picker_combo.setToolTip(
+            "Pick the physical button or axis direction that should act as the "
+            "selected button on the gamepad drawing."
+        )
+        self.picker_combo.activated.connect(self._on_picker_activated)
+        picker_layout.addWidget(self.picker_combo, 1)
+        self.picker_cancel = Button(self.picker_row, "Cancel", self._cancel_slot)
+        self.picker_cancel.setToolTip("Cancel slot mapping.")
+        picker_layout.addWidget(self.picker_cancel)
+        self.picker_row.setVisible(False)
+        layout.addWidget(self.picker_row)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -1566,10 +1590,12 @@ class ControllerPage(QWidget):
             icon = ButtonIcon(card, name or default_name_for_input(self.controller, input_index), self.controller)
             icon.setFixedSize(48, 48)
             icon.resizeEvent(None)
+            icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             text_layout = QVBoxLayout()
             text_layout.setSpacing(3)
             title = QLabel(f"{input_id} — physical input {input_index if input_index < 100 else 'axis ' + str((input_index - 100) // 2)}", card)
             title.setStyleSheet("font-weight: 600;")
+            title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             combo = QComboBox(card)
             combo.addItems(choices)
             combo.setCurrentText(display)
@@ -1645,8 +1671,8 @@ class ControllerPage(QWidget):
         if self.is_generic:
             if self.learning_slot:
                 self.hint.setText(
-                    f"Selected slot: {self.learning_slot}. Press the matching button or "
-                    "axis on your controller, or choose a physical input in the list below. "
+                    f"Selected slot: {self.learning_slot}. Choose its physical input in "
+                    "the picker below, or press that button/axis on your controller. "
                     "Click the slot again to cancel."
                 )
             elif self.selected_input is not None:
@@ -1660,9 +1686,10 @@ class ControllerPage(QWidget):
                 )
             else:
                 self.hint.setText(
-                    "Click a button on the drawing and then press its physical input, "
-                    "or press a physical input / click its card below and then click the "
-                    "matching button on the drawing. Axis inputs can be mapped to D-pad directions."
+                    "Click a button on the drawing, then choose its physical input from "
+                    "the picker below or press that physical button on your controller. "
+                    "You can also click an input card below and then click its place on "
+                    "the drawing. Axis inputs can be mapped to D-pad directions."
                 )
         else:
             self.hint.setText(
@@ -1675,6 +1702,7 @@ class ControllerPage(QWidget):
             bool(clear_slot)
             and find_input_for_slot(self.controller, clear_slot or "") is not None
         )
+        self._update_picker()
 
     def refresh_inputs(self) -> None:
         for input_index, combo in self.combos.items():
@@ -1831,6 +1859,54 @@ class ControllerPage(QWidget):
         self._apply_card_styles()
         self._sync_other_pages()
 
+    def _slot_candidates(self, slot_id: str) -> list[int]:
+        inputs = list(range(self.num_buttons))
+        if slot_id in ("D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right"):
+            for axis in range(self.num_axes):
+                inputs.extend((100 + axis * 2, 100 + axis * 2 + 1))
+        return inputs
+
+    def _update_picker(self) -> None:
+        slot_id = self.learning_slot if self.is_generic else None
+        if not slot_id:
+            self.picker_row.setVisible(False)
+            self._picker_slot = None
+            return
+        self._picker_slot = slot_id
+        self.picker_row.setVisible(True)
+        self.picker_label.setText(f"Physical input for {slot_id}:")
+        current = find_input_for_slot(self.controller, slot_id)
+        self.picker_combo.blockSignals(True)
+        self.picker_combo.clear()
+        self.picker_combo.addItem("Choose physical input…", -1)
+        selected_index = 0
+        for input_index in self._slot_candidates(slot_id):
+            name = input_name_at(self.controller, input_index) or default_name_for_input(
+                self.controller, input_index
+            )
+            marker = "✓ " if input_index == current else ""
+            self.picker_combo.addItem(
+                f"{marker}{input_label(input_index)} — {name}", input_index
+            )
+            if input_index == current:
+                selected_index = self.picker_combo.count() - 1
+        self.picker_combo.setCurrentIndex(selected_index)
+        self.picker_combo.blockSignals(False)
+
+    def _on_picker_activated(self, index: int) -> None:
+        slot_id = self.learning_slot
+        input_index = self.picker_combo.itemData(index)
+        if not slot_id or input_index is None or int(input_index) < 0:
+            return
+        QTimer.singleShot(
+            0, lambda slot=slot_id, idx=int(input_index): self.assign_slot(slot, idx)
+        )
+
+    def _cancel_slot(self) -> None:
+        self.learning_slot = None
+        self.refresh_diagram()
+        self.update_hint()
+
     def select_input(self, input_index: int) -> None:
         """Select a detected physical input for input-first graphical rebinding."""
         if not self.is_generic or input_index not in self.cards:
@@ -1872,9 +1948,18 @@ class ControllerPage(QWidget):
         if self.selected_input is not None:
             self.assign_slot(slot_id, self.selected_input)
             return
-        self.learning_slot = None if self.learning_slot == slot_id else slot_id
+        if self.learning_slot == slot_id:
+            self.learning_slot = None
+            self.refresh_diagram()
+            self.update_hint()
+            return
+        self.learning_slot = slot_id
         self.refresh_diagram()
         self.update_hint()
+        try:
+            self.picker_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+        except RuntimeError:
+            pass
 
     def clear_selected_slot(self) -> None:
         slot_id = self.learning_slot or self._selected_slot()
