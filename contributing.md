@@ -10,7 +10,10 @@
   generates generic controllers.
 - `contanki/profile.py` stores bindings in JSON and creates/assigns profiles.
 - `contanki/funcs.py` and `contanki/actions.py` contain Anki actions and maps.
-- `contanki/pointer.py` implements the Wayland in-app cursor/click fallback.
+- `contanki/pointer.py` implements the Wayland in-app cursor/click fallback
+  (including popup windows).
+- `contanki/navigation.py` implements spatial focus selection across web views
+  and Qt widgets/dialogs/popups (`Focus Up/Down/Left/Right`, activation).
 - `contanki/config.py`, `quick.py`, `overlay.py`, `icons.py` are the config
   dialog and UI helpers.
 - Icons are sprite sheets from Kenney Input Prompts (CC0) in `contanki/icons/`;

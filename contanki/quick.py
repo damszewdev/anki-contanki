@@ -285,6 +285,7 @@ class QuickSelectButton(QLabel):
 
     def __init__(self, parent, action: str, is_large=False):
         super().__init__(action.replace(" ", "\n"), parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.action = action
         self._height, self._width = QuickSelectMenu.get_size(action)
         self.setFont(self.large_font if is_large else self.standard_font)

@@ -27,6 +27,7 @@ ADDON = ROOT / "contanki"
 E2E_DIR = Path(__file__).resolve().parent
 AGENT = E2E_DIR / "agent.py"
 AGENT_SETTINGS = E2E_DIR / "agent_settings.py"
+AGENT_POPUPS = E2E_DIR / "agent_popups.py"
 VIRTUAL = E2E_DIR / "virtual_device.py"
 
 ANKI_PYTHON = os.environ.get(
@@ -207,6 +208,28 @@ class E2E:
         self.gamepad.cmd(f"a {index} {center}")
         time.sleep(0.08)
 
+    def dpad(self, direction: str, hold: float = 0.08) -> None:
+        if self.config.get("layout") == "xinput":
+            index, value = {
+                "left": (6, -1),
+                "right": (6, 1),
+                "up": (7, -1),
+                "down": (7, 1),
+            }[direction]
+            self.gamepad.cmd(f"a {index} {value}")
+            time.sleep(hold)
+            self.gamepad.cmd(f"a {index} 0")
+            time.sleep(0.25)
+        else:
+            # Raw virtual devices use a D-pad-like axis layout; navigation via
+            # the left stick (Focus role) is covered by the controller axes.
+            pass
+
+    def focus_text(self, state: dict | None) -> str:
+        if not state:
+            return ""
+        return " | ".join(str(entry.get("t", "")) for entry in state.get("focus", []))
+
     def connect(self, button: int = 5) -> dict | None:
         for _ in range(30):
             self.press(button, 0.06)
@@ -231,10 +254,16 @@ class E2E:
         time.sleep(0.15)
 
     def move_pointer_to(
-        self, target: tuple[int, int], axis_x: int, axis_y: int, center: int = 128
+        self,
+        target: tuple[int, int],
+        axis_x: int,
+        axis_y: int,
+        center: int = 128,
+        state_getter=None,
     ) -> dict | None:
+        getter = state_getter or self.latest
         for iteration in range(150):
-            state = self.latest()
+            state = getter()
             if state is None:
                 time.sleep(0.1)
                 continue
@@ -267,7 +296,25 @@ class E2E:
             self.gamepad.cmd(f"a {axis_y} {center}")
             time.sleep(0.22)
         log("  pointer movement timed out")
-        return self.latest()
+        return getter()
+
+    def popup_state(self) -> dict | None:
+        for line in reversed(self.read_log().splitlines()):
+            if line.startswith("POPUP: "):
+                try:
+                    return json.loads(line[len("POPUP: "):])
+                except json.JSONDecodeError:
+                    pass
+        return None
+
+    def wait_popup(self, predicate, timeout: float = 8) -> dict | None:
+        end = time.time() + timeout
+        while time.time() < end:
+            state = self.popup_state()
+            if state is not None and predicate(state):
+                return state
+            time.sleep(0.1)
+        return self.popup_state()
 
     def contains_traceback(self) -> bool:
         text = self.read_log()
@@ -302,37 +349,67 @@ def scenario_xbox_wayland() -> None:
         state = e2e.connect()
         check(bool(state and state["connected"]), "controller connected")
         check(bool(state and state["profile"] == "Xbox 360"), "Xbox 360 profile selected")
+
+        # Pointer fallback: move the virtual cursor with the right stick and click.
         moved = e2e.move_pointer_to((104, 239), 3, 4)
         check(bool(moved and moved["visible"]), "virtual cursor moves with right stick")
         e2e.press(10)
         state = e2e.wait_state(lambda s: s["state"] == "overview", timeout=4)
-        check(bool(state and state["state"] == "overview"), "click action opens deck overview")
-        e2e.pulse_axis(0, 255, 128, 0.15)
+        check(bool(state and state["state"] == "overview"), "pointer click opens deck overview")
+
+        # Focus workflow: the left stick (Focus axis role) selects Study Now,
+        # D-pad moves the selection and A activates it.
+        e2e.pulse_axis(1, 255, 128, 0.12)
+        state = e2e.wait_state(lambda s: bool(s["focus"]), timeout=3)
+        focus = e2e.focus_text(state)
+        check(bool(state and state["focus"]), f"left stick selects element ({focus[:40]})")
+        e2e.press(0, 0.12)
         state = e2e.wait_state(lambda s: s["state"] == "review", timeout=4)
-        check(bool(state and state["state"] == "review"), "axis button Forward enters review")
+        check(bool(state and state["state"] == "review"), "A activates focused Study Now -> review")
+
         state = e2e.wait_state(lambda s: s["scroll_height"] > s["viewport"], timeout=4)
         check(
             bool(state and state["scroll_height"] > state["viewport"]),
             "long card injected for scroll test",
         )
-        e2e.pulse_axis(1, 255, 128, 0.25)
+        e2e.press(6, 0.15)
         state = e2e.wait_state(lambda s: s["scroll"] > 0, timeout=4)
-        check(bool(state and state["scroll"] > 0), "left stick scrolls the card")
+        check(bool(state and state["scroll"] > 0), "scroll down button scrolls the card")
+
+        e2e.dpad("down")
+        state = e2e.wait_state(
+            lambda s: any(
+                entry.get("id") == "ansbut" for entry in s.get("focus", [])
+            ),
+            timeout=3,
+        )
+        check(
+            bool(
+                state
+                and any(entry.get("id") == "ansbut" for entry in state["focus"])
+            ),
+            "focus selects Show Answer button",
+        )
         e2e.press(0, 0.12)
         state = e2e.wait_state(lambda s: s["review"] == "answer", timeout=4)
-        check(bool(state and state["review"] == "answer"), "A button flips card to answer")
+        check(bool(state and state["review"] == "answer"), "A activates Show Answer")
+
+        # Quick select still uses the left stick and works from the answer view.
         e2e.pulse_axis(5, 255, 0, 0.15)
         state = e2e.wait_state(lambda s: s["qs"], timeout=4)
         check(bool(state and state["qs"]), "right trigger opens quick select")
         check(bool(state and state["overlay"]), "control overlay is shown with quick select")
-        e2e.pulse_axis(1, 0, 128, 0.15)
+        e2e.gamepad.cmd("a 1 0")
         state = e2e.wait_state(lambda s: bool(s["qs_action"]), timeout=3)
-        check(bool(state and state["qs_action"]), "left stick selects a quick select action")
-        e2e.pulse_axis(1, 128, 128, 0.05)
+        check(
+            bool(state and state["qs_action"]),
+            f"left stick selects a quick select action ({state['qs_action'] if state else ''})",
+        )
+        e2e.gamepad.cmd("a 1 128")
         e2e.wait_state(lambda s: s["qs_action"] == "", timeout=2)
         e2e.press(0, 0.12)
         state = e2e.wait_state(lambda s: not s["qs"], timeout=4)
-        check(bool(state and not state["qs"]), "A button closes quick select without action")
+        check(bool(state and not state["qs"]), "A closes quick select without action")
         check(not e2e.contains_traceback(), "no Python errors in Anki log")
     finally:
         e2e.close()
@@ -359,6 +436,115 @@ def scenario_generic_wayland() -> None:
         state = e2e.wait_state(lambda s: any(s["buttons"]), timeout=3)
         check(bool(state and any(state["buttons"])), "generic button input reaches Contanki")
         e2e.gamepad.cmd("u 0")
+        check(not e2e.contains_traceback(), "no Python errors in Anki log")
+    finally:
+        e2e.close()
+
+
+
+def scenario_popups() -> None:
+    log("Scenario: popup windows, Qt dialogs and pointer fallback")
+    e2e = E2E(XINPUT, AGENT_POPUPS)
+    try:
+        state = None
+        for _ in range(30):
+            e2e.press(5, 0.06)
+            state = e2e.wait_popup(
+                lambda s: s["connected"] and s["phase"] == "dialog", timeout=0.5
+            )
+            if state and state["connected"] and state["phase"] == "dialog":
+                break
+        check(bool(state and state["connected"]), "controller connected for popup test")
+        check(
+            bool(state and state["phase"] == "dialog" and state["dialog_visible"]),
+            "Qt dialog opened",
+        )
+
+        state = e2e.wait_popup(
+            lambda s: s["active"] == "Contanki Popup Test", timeout=3
+        )
+        time.sleep(0.35)
+
+        def seek(target: str, directions: list[str], tries: int = 10):
+            current = e2e.popup_state()
+            for _ in range(tries):
+                if current and current.get("sel") == target:
+                    return current
+                for direction in directions:
+                    e2e.dpad(direction)
+                    time.sleep(0.25)
+                    current = e2e.popup_state()
+                    if current and current.get("sel") == target:
+                        return current
+            return e2e.popup_state()
+
+        # Focus-navigate to the checkbox (initial focus starts at the combo box).
+        state = seek("Enable feature", ["up"], tries=4)
+        check(bool(state and state["sel"] == "Enable feature"), "focus reaches checkbox")
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: s["checked"], timeout=3)
+        check(bool(state and state["checked"]), "A activates checkbox with Space")
+
+        # Pointer fallback inside the dialog.
+        state = e2e.wait_popup(lambda s: s["target"] is not None, timeout=2)
+        target = state["target"] if state else None
+        if target:
+            e2e.move_pointer_to(
+                (int(target[0]), int(target[1])), 3, 4, state_getter=e2e.popup_state
+            )
+            e2e.press(10, 0.12)
+        state = e2e.wait_popup(lambda s: s["pointer_clicked"], timeout=3)
+        check(bool(state and state["pointer_clicked"]), "virtual pointer clicks dialog button")
+
+        # Focus-navigate to the combo box.
+        state = seek("Alpha", ["down"], tries=4)
+        check(bool(state and state["sel"] == "Alpha"), "focus reaches combo box")
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: s["popup"] is not None, timeout=3)
+        check(bool(state and state["popup"]), "A opens combo popup")
+        e2e.dpad("down")
+        state = e2e.wait_popup(lambda s: s["popup_index"] == 1, timeout=3)
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: s["combo"] == "Beta", timeout=3)
+        check(bool(state and state["combo"] == "Beta"), "popup selection changes combo to Beta")
+
+        state = seek("Accept", ["down", "right"], tries=5)
+        check(bool(state and state["sel"] == "Accept"), "focus reaches Accept button")
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: s["phase"] == "menu", timeout=4)
+        check(bool(state and state["phase"] == "menu"), "A accepts dialog and menu opens")
+        state = e2e.wait_popup(lambda s: s["popup"] == "QMenu", timeout=3)
+        check(bool(state and state["popup"] == "QMenu"), "QMenu popup is active")
+        e2e.dpad("down")
+        state = e2e.wait_popup(lambda s: s["popup_index"] == 0, timeout=2)
+        e2e.dpad("down")
+        state = e2e.wait_popup(lambda s: s["popup_index"] == 1, timeout=2)
+        check(bool(state and state["popup_index"] == 1), "D-pad moves menu selection")
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: s["menu_hit"] == "second", timeout=4)
+        check(bool(state and state["menu_hit"] == "second"), "A triggers selected QMenu action")
+        state = e2e.wait_popup(lambda s: s["phase"] == "message", timeout=4)
+        check(bool(state and state["phase"] == "message"), "message box opens")
+        e2e.dpad("down")
+        state = e2e.wait_popup(
+            lambda s: s["sel_type"] == "QPushButton"
+            and s["sel"] not in (None, "Accept", "Pointer target"),
+            timeout=3,
+        )
+        e2e.press(0, 0.12)
+        state = e2e.wait_popup(lambda s: bool(s["message_result"]), timeout=4)
+        check(
+            bool(state and state["message_result"]),
+            f"A clicks message button ({state['message_result'] if state else ''})",
+        )
+        state = e2e.wait_popup(lambda s: s["phase"] == "prefs_open", timeout=5)
+        check(
+            bool(state and state["prefs_visible"]),
+            "real Anki Preferences dialog opens",
+        )
+        e2e.press(1, 0.12)
+        state = e2e.wait_popup(lambda s: s["done"], timeout=4)
+        check(bool(state and state["done"]), "Escape binding closes Preferences")
         check(not e2e.contains_traceback(), "no Python errors in Anki log")
     finally:
         e2e.close()
@@ -432,7 +618,12 @@ def main() -> int:
         return 2
     snapshot = Snapshot()
     try:
-        for scenario in (scenario_xbox_wayland, scenario_generic_wayland, scenario_settings):
+        for scenario in (
+            scenario_xbox_wayland,
+            scenario_generic_wayland,
+            scenario_popups,
+            scenario_settings,
+        ):
             try:
                 scenario()
             except Exception as exc:

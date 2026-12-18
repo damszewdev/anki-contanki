@@ -5,7 +5,7 @@ Loaded through CONTANKI_TEST_SCRIPT when DEBUG=1 is set.
 
 import os
 
-from aqt.qt import QTimer
+from aqt.qt import QTimer, QWebEngineView
 
 from contanki.pointer import wayland_pointer
 
@@ -33,10 +33,12 @@ def state():
         "scroll": _scroll[0],
         "scroll_height": _scroll[1],
         "viewport": _scroll[2],
+        "focus": [entry for entry in _focus.values() if entry],
     }
 
 
 _scroll = [0, 0, 0]
+_focus: dict[str, dict | None] = {}
 
 
 def read_scroll() -> None:
@@ -50,6 +52,29 @@ def read_scroll() -> None:
         )
     except Exception:
         pass
+
+
+def read_focus() -> None:
+    try:
+        for view in mw.findChildren(QWebEngineView):
+            if not view.isVisible() or type(view).__name__ == "Contanki":
+                continue
+            view.page().runJavaScript(
+                "(() => { const e = document.querySelector('.contanki-focused');"
+                " if (!e) return null; return JSON.stringify({t: (e.innerText || e.value || e.title || e.id || e.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 48), id: e.id || ''}); })()",
+                lambda result, name=type(view).__name__: _store_focus(name, result),
+            )
+    except Exception:
+        pass
+
+
+def _store_focus(name, result) -> None:
+    try:
+        import json
+
+        _focus[name] = json.loads(result) if result else None
+    except Exception:
+        _focus[name] = None
 
 
 def _store_scroll(result) -> None:
@@ -75,6 +100,7 @@ def tick() -> None:
     try:
         inject_long_card()
         read_scroll()
+        read_focus()
         if mw.contanki.connected:
             print("E2E:", __import__("json").dumps(state()), flush=True)
     except Exception as exc:

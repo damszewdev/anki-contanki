@@ -51,7 +51,10 @@
             "101": "Forward",
             "6": "",
             "7": "",
-            "12": "Sync"
+            "12": "Focus Up",
+            "13": "Focus Down",
+            "14": "Focus Left",
+            "15": "Focus Right"
         },
         "review": {
             "0": "",
@@ -63,9 +66,7 @@
             "8": "",
             "9": "",
             "6": "",
-            "7": "",
-            "103": "Replay Audio",
-            "102": "Flag"
+            "7": ""
         },
         "question": {
             "0": "",
@@ -100,8 +101,6 @@
             "5": "",
             "8": "",
             "9": "Expand/Collapse",
-            "102": "Previous Deck",
-            "103": "Next Deck",
             "6": "",
             "7": ""
         },
@@ -128,16 +127,13 @@
             "9": "",
             "6": "",
             "7": "",
-            "102": "Scroll Up",
-            "103": "Scroll Down",
-            "11": "Select",
-            "12": "Escape"
+            "11": "Select"
         }
     },
     "controller": "Joy-Con Left",
     "axes_bindings": {
-        "0": "Buttons",
-        "1": "Buttons"
+        "0": "Focus",
+        "1": "Focus"
     },
     "invert_axis": {
         "0": false,

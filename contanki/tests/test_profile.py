@@ -59,7 +59,8 @@ def test_profile_bindings():
     profile = get_profile("Standard Gamepad (16 Buttons 4 Axes)")
     assert profile is not None
     assert profile.get("all", 0) == "Enter"
-    assert profile.get("deckBrowser", 0) == "Select"
+    assert profile.get("deckBrowser", 0) == "Enter"
+    assert profile.get("deckBrowser", 12) == "Focus Up"
     assert profile.get("all", 50) == ""
 
 
@@ -165,10 +166,11 @@ def test_profile_bindings_inheritance_and_axes():
     profile = get_profile("Standard Gamepad (17 Buttons 4 Axes)")
     assert profile is not None
     assert profile.get("review", 0) == "Enter"
-    assert profile.get("question", 0) == "Flip Card"
-    assert profile.get("deckBrowser", 0) == "Select"
+    assert profile.get("question", 0) == "Enter"
+    assert profile.get("deckBrowser", 0) == "Enter"
+    assert profile.get("deckBrowser", 12) == "Focus Up"
     inherited = profile.get_inherited_bindings()
-    assert inherited["deckBrowser"][0] == "Select"
+    assert inherited["deckBrowser"][0] == "Enter"
     assert inherited["review"][0] == "Enter"
     profile_copy = profile.copy()
     profile_copy.update_binding("all", 6, "Sync")

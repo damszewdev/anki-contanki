@@ -15,6 +15,7 @@ from aqt.qt import (
     QApplication,
     QColor,
     QLabel,
+    QMenu,
     QPainter,
     QPen,
     QPixmap,
@@ -102,6 +103,9 @@ class WaylandPointer:
         self.pressed: tuple[QWidget, QPoint, Qt.MouseButton, Qt.KeyboardModifier] | None = None
 
     def _active_window(self) -> QWidget:
+        popup = QApplication.activePopupWidget()
+        if popup is not None and popup.isVisible():
+            return popup
         window = current_window()
         if window is not None:
             return window.window()
@@ -182,6 +186,11 @@ class WaylandPointer:
     def _target_at(
         self, window: QWidget, pos: QPoint
     ) -> tuple[str, Any, QPoint] | None:
+        if isinstance(window, QMenu):
+            action = window.actionAt(pos)
+            if action is not None and action.isEnabled() and action.isVisible():
+                return ("menu", action, window.actionGeometry(action).center())
+            return None
         widget = window.childAt(pos)
         candidate = widget
         while candidate is not None and candidate is not window:
@@ -214,6 +223,11 @@ class WaylandPointer:
         if target is None:
             return
         kind, widget, local = target
+        if kind == "menu":
+            menu: QMenu = window
+            QTest.mouseMove(menu, local)
+            QTest.mouseClick(menu, button, mod, local)
+            return
         if kind == "web":
             view: QWebEngineView = widget
             width = max(1, view.width())

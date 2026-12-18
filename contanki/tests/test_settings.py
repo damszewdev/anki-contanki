@@ -3,7 +3,19 @@
 from aqt import mw
 
 from .. import funcs
-from ..actions import button_actions, release_actions, STATE_ACTIONS, QUICK_SELECT_ACTIONS
+from ..actions import (
+    ACTION_HELP,
+    button_actions,
+    release_actions,
+    STATE_ACTIONS,
+    QUICK_SELECT_ACTIONS,
+)
+from ..config import (
+    AXIS_ROLE_HELP,
+    OPTION_INFO,
+    QUICK_SELECT_HELP,
+    STATE_HELP,
+)
 from ..controller import Controller, get_controller_list
 from ..funcs import (
     build_cycle_flag,
@@ -129,3 +141,23 @@ def test_for_states_decorator():
 @test
 def test_change_volume_is_callable():
     assert callable(change_volume)
+
+
+@test
+def test_config_descriptions_cover_ui():
+    for key in ("Scroll Speed", "Cursor Speed", "Cursor Acceleration", "Stick Deadzone",
+                "Enable Control Overlays", "Large Overlays", "Overlays Always On",
+                "Overlays in Quick Select", "Detect 8BitDo Controllers"):
+        assert key in OPTION_INFO, key
+        title, description = OPTION_INFO[key]
+        assert title and len(description) > 10
+    for action in set(STATE_ACTIONS["all"] + STATE_ACTIONS["review"] + STATE_ACTIONS["dialog"]):
+        if action:
+            assert action in ACTION_HELP and ACTION_HELP[action], action
+    for option in ("Select with Stick", "Select with D-Pad", "Do Action on Release",
+                   "Do Action on Stick Press", "Do Action on Stick Flick"):
+        assert QUICK_SELECT_HELP.get(option)
+    for state in ("all", "deckBrowser", "overview", "review", "question", "answer", "dialog"):
+        assert STATE_HELP.get(state)
+    for role in ("Focus", "Buttons", "Cursor Horizontal", "Scroll Vertical", "Unassigned"):
+        assert AXIS_ROLE_HELP.get(role)

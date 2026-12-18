@@ -41,21 +41,15 @@
             "9": "Sync",
             "10": "Select",
             "11": "Click",
-            "12": "",
-            "13": "",
-            "14": "Back",
-            "15": "Forward"
+            "12": "Focus Up",
+            "13": "Focus Down",
+            "14": "Focus Left",
+            "15": "Focus Right"
         },
         "review": {
-            "0": "Enter",
-            "8": "Card Info",
-            "12": "Bury Card",
-            "13": "Replay Audio",
-            "14": "Flag",
-            "15": "Mark Note"
+            "8": "Card Info"
         },
         "question": {
-            "0": "Flip Card",
             "1": "",
             "2": "",
             "3": "",
@@ -66,13 +60,9 @@
             "8": "",
             "9": "",
             "10": "",
-            "11": "",
-            "12": "",
-            "13": "",
-            "15": ""
+            "11": ""
         },
         "answer": {
-            "0": "Good",
             "1": "Again",
             "2": "Hard",
             "3": "Easy",
@@ -83,38 +73,22 @@
             "8": "",
             "9": "",
             "10": "",
-            "11": "",
-            "12": "",
-            "13": "",
-            "14": "",
-            "15": ""
+            "11": ""
         },
         "deckBrowser": {
-            "0": "Select",
             "1": "Expand/Collapse",
             "2": "Open Browser",
             "3": "Open Statistics",
-            "12": "Previous Deck",
-            "13": "Next Deck",
-            "14": "Previous Due Deck",
             "11": "Next Due Deck"
         },
         "overview": {
-            "0": "Select",
             "1": "Rebuild",
             "2": "Empty",
             "3": "Filter Deck",
-            "12": "Previous Deck",
-            "13": "Next Deck",
-            "14": "Previous Due Deck",
             "11": "Next Due Deck"
         },
         "dialog": {
-            "0": "Select",
             "4": "Escape",
-            "12": "Up",
-            "13": "Down",
-            "14": "Select Previous",
             "11": "Select Next",
             "1": "",
             "2": "",

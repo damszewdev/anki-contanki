@@ -11,8 +11,12 @@ from typing import Any, Callable, Iterable, Type
 
 
 from aqt import QIcon, qconnect
-from aqt.qt import QTableWidget, QTableWidgetItem, QComboBox, QFormLayout, QHeaderView
 from aqt.qt import (
+    QTableWidget,
+    QTableWidgetItem,
+    QComboBox,
+    QFormLayout,
+    QHeaderView,
     QDialog,
     QWidget,
     QPushButton,
@@ -26,6 +30,8 @@ from aqt.qt import (
     QLabel,
     QGridLayout,
     QGroupBox,
+    QFrame,
+    QScrollArea,
     Qt,
     QKeySequence,
     QLayout,
@@ -47,7 +53,7 @@ from .profile import (
     get_profile_list,
     update_assigned_profiles,
 )
-from .actions import QUICK_SELECT_ACTIONS, STATE_ACTIONS
+from .actions import ACTION_HELP, QUICK_SELECT_ACTIONS, STATE_ACTIONS
 from .icons import ButtonIcon, get_button_icon
 from .utils import State, slugify, user_files_path, dbg
 
@@ -66,6 +72,91 @@ states: dict[State, str] = {
     "answer": "Answer",
     "dialog": "Dialogs",
 }
+
+
+STATE_HELP: dict[str, str] = {
+    "all": "Default bindings used everywhere unless a screen below defines its own binding.",
+    "deckBrowser": "The deck list (main screen). Focus a deck and press Enter to open it.",
+    "overview": "Deck overview: study, custom study and filtered deck actions.",
+    "review": "Fallback bindings used during review (both question and answer).",
+    "question": "Bindings used while the question side of a card is shown.",
+    "answer": "Bindings used while the answer side of a card is shown.",
+    "dialog": "Dialogs, Preferences, Browser and other pop-up windows.",
+}
+
+OPTION_INFO: dict[str, tuple[str, str]] = {
+    "Scroll Speed": (
+        "Scroll speed",
+        "How fast scrolling moves the page (1–100). Higher is faster. Default: 10.",
+    ),
+    "Cursor Speed": (
+        "Pointer speed",
+        "How fast the virtual pointer moves with the right stick (1–100). Default: 10.",
+    ),
+    "Cursor Acceleration": (
+        "Pointer acceleration",
+        "Higher values make the pointer accelerate more at full stick tilt (1–100). Default: 10.",
+    ),
+    "Stick Deadzone": (
+        "Stick deadzone (%)",
+        "How much stick movement is ignored to prevent drift (0–100). Default: 5.",
+    ),
+    "Enable Control Overlays": (
+        "Show control overlays",
+        "Display button icons and their assigned actions over the Anki window.",
+    ),
+    "Large Overlays": (
+        "Large overlay icons",
+        "Use bigger icons and labels for the control overlay.",
+    ),
+    "Overlays Always On": (
+        "Always show overlays",
+        "Keep the control overlay visible all the time, not only in Quick Select.",
+    ),
+    "Overlays in Quick Select": (
+        "Overlay in Quick Select",
+        "Show the control overlay together with the Quick Select menu.",
+    ),
+    "Detect 8BitDo Controllers": (
+        "Force 8BitDo detection",
+        "Treat controllers that pretend to be Xbox/PlayStation as 8BitDo devices.",
+    ),
+}
+
+QUICK_SELECT_HELP: dict[str, str] = {
+    "Select with Stick": "Move the Quick Select highlight with the left stick.",
+    "Select with D-Pad": "Move the Quick Select highlight with the D-pad.",
+    "Do Action on Release": "Run the highlighted action when Quick Select closes.",
+    "Do Action on Stick Press": "Run the highlighted action when pressing the left stick.",
+    "Do Action on Stick Flick": "Run the highlighted action when flicking the stick back to center.",
+}
+
+AXIS_ROLE_HELP: dict[str, str] = {
+    "Unassigned": "Ignore this axis.",
+    "Focus": "Move the on-screen selection with the stick (push in a direction).",
+    "Buttons": "Turn stick directions into button presses (useful for D-pads).",
+    "Cursor Horizontal": "Move the virtual pointer horizontally (pointer fallback).",
+    "Cursor Vertical": "Move the virtual pointer vertically (pointer fallback).",
+    "Scroll Horizontal": "Scroll horizontally.",
+    "Scroll Vertical": "Scroll the page vertically.",
+}
+
+
+def _muted_label(text: str, parent: QWidget | None = None) -> QLabel:
+    label = QLabel(text, parent)
+    label.setWordWrap(True)
+    muted = "#b8bcc2" if theme_manager.night_mode else "#5f6368"
+    label.setStyleSheet(f"color: {muted}; font-size: 11px;")
+    return label
+
+
+def _card_style() -> str:
+    bg = "#2a2c2f" if theme_manager.night_mode else "#f7f8fa"
+    border = "#4a4f57" if theme_manager.night_mode else "#d6dae0"
+    return (
+        f"QFrame#bindingCard, QFrame#controllerCard {{ background: {bg};"
+        f" border: 1px solid {border}; border-radius: 6px; }}"
+    )
 
 
 class ContankiConfig(QDialog):
@@ -97,13 +188,13 @@ class ContankiConfig(QDialog):
         self.setWindowTitle("Contanki Options")
         self.setObjectName("Contanki Options")
         layout = QVBoxLayout(self)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         layout.setAlignment(Alignment.AlignTop)
+        layout.setContentsMargins(10, 10, 10, 10)
 
-        # Initialise main tabs (Options, Controls)
+        # Initialise main tabs (Options, Controls, Controller)
         self.tab_bar = QTabWidget()
         self.tab_bar.setSizePolicy(
-            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         self.options_page = OptionsPage(self)
         self.tab_bar.addTab(self.options_page, "Options")
@@ -120,17 +211,19 @@ class ContankiConfig(QDialog):
             Button(self, "Help", self.help),
         ]
         _buttons[0].setDefault(True)
+        _buttons[0].setToolTip("Save settings, bindings and profile changes.")
+        _buttons[1].setToolTip("Close without saving changes.")
+        _buttons[2].setToolTip("Show diagnostics to include in a bug report.")
         buttons = Container(self, QHBoxLayout, _buttons)
         buttons.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         buttons.layout().setAlignment(Alignment.AlignRight)
         layout.addWidget(buttons)
 
         # Open
-        self.setLayout(layout)
-        self.setFixedWidth(800)
-        self.setMaximumHeight(800)
-        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Maximum)
-        self.resize(self.sizeHint())
+        self.setMinimumWidth(940)
+        self.setMaximumHeight(860)
+        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
+        self.resize(980, min(820, self.sizeHint().height()))
         self.loaded = True
         self.show()
 
@@ -237,59 +330,86 @@ class OptionsPage(QWidget):
         self._parent = parent
         self.get_profile = parent.get_profile
         self.reload = parent.reload
-        layout = QGridLayout(self)
         self.options: dict[str, Any] = dict()
         config = get_config()
         assert config is not None
         self.config = config
-        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        left_column = QVBoxLayout()
-        centre_column = QVBoxLayout()
-        left_column.setSpacing(15)
-        centre_column.setSpacing(15)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(10)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
 
-        # Profile Bar
+        # Profile and controller selection bar
         self.profile_bar = self.ProfileBar(parent)
-        layout.addWidget(self.profile_bar, 0, 0, 1, 3, alignment=Alignment.AlignTop)
+        root.addWidget(self.profile_bar)
 
-        # Main Options
-        form = QGroupBox("Options", self)
-        form_layout = QFormLayout(form)
+        columns = QHBoxLayout()
+        columns.setSpacing(12)
+        left_column = QVBoxLayout()
+        right_column = QVBoxLayout()
+        left_column.setSpacing(10)
+        right_column.setSpacing(10)
+        columns.addLayout(left_column, 1)
+        columns.addLayout(right_column, 1)
+        root.addLayout(columns)
+
+        # Main options
+        form = QGroupBox("Navigation, pointer and overlays", self)
+        form_layout = QVBoxLayout(form)
+        form_layout.setSpacing(6)
         for key, value in self.config.items():
+            if key in ("Flags", "Custom Actions"):
+                continue
+            title, description = OPTION_INFO.get(key, (key, ""))
             if isinstance(value, bool):
-                widget: QCheckBox | QSpinBox = QCheckBox(self)
-                widget.setChecked(self.config[key])  # type: ignore
+                widget: QCheckBox | QSpinBox = QCheckBox(title, form)
+                widget.setChecked(bool(self.config[key]))
+                widget.setToolTip(description)
+                widget.setStyleSheet("font-weight: 600;")
+                row = QHBoxLayout()
+                row.addWidget(widget)
+                row.addWidget(_muted_label(description, form), 1)
+                form_layout.addLayout(row)
             elif isinstance(value, int):
-                widget = QSpinBox(self)
-                widget.setMinimumWidth(45)
+                widget = QSpinBox(form)
+                widget.setRange(0, 100)
+                widget.setMinimumWidth(60)
                 widget.setValue(value)
+                widget.setToolTip(description)
+                row = QHBoxLayout()
+                title_label = QLabel(title, form)
+                title_label.setStyleSheet("font-weight: 600;")
+                title_label.setMinimumWidth(150)
+                title_label.setToolTip(description)
+                row.addWidget(title_label)
+                row.addWidget(widget)
+                row.addWidget(_muted_label(description, form), 1)
+                form_layout.addLayout(row)
             else:
                 continue
-            form_layout.addRow(key, widget)
             self.options[key] = widget
-        form.setLayout(form_layout)
         left_column.addWidget(form, alignment=Alignment.AlignTop)
 
         # Quick Select
         self.quick_select = self.QuickSelectSettings(parent)
         left_column.addWidget(self.quick_select, alignment=Alignment.AlignTop)
 
-        # Axes & Flags
+        # Axes, flags and custom shortcuts
         self.axis_roles = self.AxisRoleSelector(parent)
-        centre_column.addWidget(self.axis_roles, alignment=Alignment.AlignTop)
+        right_column.addWidget(self.axis_roles, alignment=Alignment.AlignTop)
         self.flags = self.FlagsSelector(self._parent)
-        centre_column.addWidget(self.flags, alignment=Alignment.AlignTop)
-
-        # Custom Actions
+        right_column.addWidget(self.flags, alignment=Alignment.AlignTop)
         self.custom_actions = self.CustomActions(parent, self.config["Custom Actions"])
-
-        layout.addLayout(left_column, 1, 0, alignment=Alignment.AlignTop)
-        layout.addLayout(centre_column, 1, 1, alignment=Alignment.AlignTop)
-        layout.addWidget(self.custom_actions, 1, 2)
-
-        # Finish
-        self.setLayout(layout)
+        right_column.addWidget(self.custom_actions, alignment=Alignment.AlignTop)
 
     def get(self) -> dict:
         """Returns the currently selected options."""
@@ -306,7 +426,7 @@ class OptionsPage(QWidget):
         return options
 
     def update(self):
-        """Updates page to reflect user changess, such as the selected controller."""
+        """Updates page to reflect user changes, such as the selected controller."""
         self.profile_bar.refresh_controllers()
         self.axis_roles.setup()
         self.quick_select.setup()
@@ -318,7 +438,9 @@ class OptionsPage(QWidget):
 
         def __init__(self, parent: ContankiConfig) -> None:
             super().__init__(parent)
-            layout = QHBoxLayout()
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(6)
             self.profile = parent.get_profile()
 
             self.to_delete = parent.to_delete
@@ -332,35 +454,63 @@ class OptionsPage(QWidget):
             self.reload = parent.reload
             self._change_profile = parent.change_profile
 
+            profile_row = QHBoxLayout()
+            profile_label = QLabel("Profile:", self)
+            profile_label.setToolTip(
+                "Profiles store button bindings, axis roles and Quick Select actions. "
+                "A profile is created automatically for each detected controller."
+            )
             self.profile_combo = QComboBox(self)
-            self.profile_combo.addItems(profiles)
-            self.profile_combo.setCurrentIndex(profiles.index(self.profile.name))
-            # We need to point the current profile at our profile list,
-            # not the one that was passed to config on opening
-            self.change_profile(self.profile_combo.currentIndex())
+            self.profile_combo.addItems([profile.name for profile in self.profiles])
+            if self.profiles:
+                self.profile_combo.setCurrentIndex(
+                    max(0, [p.name for p in self.profiles].index(self.profile.name))
+                )
+                self.change_profile(self.profile_combo.currentIndex())
+            self.profile_combo.setToolTip(profile_label.toolTip())
             qconnect(self.profile_combo.currentIndexChanged, self.change_profile)
 
-            # Controller Selection Dropdown
+            buttons = [
+                ("Add Profile", self.add_profile, "Create a new profile by copying an existing one."),
+                ("Rename", self.rename_profile, "Rename the selected profile."),
+                ("Delete", self.delete_profile, "Delete the selected profile."),
+                ("Import", self.import_profile, "Import a profile from a .contanki JSON file."),
+                ("Export", self.export_profile, "Export the selected profile to a .contanki JSON file."),
+            ]
+            profile_row.addWidget(profile_label)
+            profile_row.addWidget(self.profile_combo)
+            for name, func, tip in buttons:
+                button = Button(self, name, func)
+                button.setToolTip(tip)
+                profile_row.addWidget(button)
+            outer.addLayout(profile_row)
+
+            controller_row = QHBoxLayout()
+            controller_label = QLabel("Controller layout:", self)
+            controller_label.setToolTip(
+                "Which controller's button names and icons are used for this profile. "
+                "Choose Generic Gamepad for an unknown device."
+            )
+            self.controller_row = controller_row
             self.controller_combo = self.controller_selection()
-
-            layout.addWidget(QLabel("Profile", self))
-            layout.addWidget(self.profile_combo)
-            layout.addWidget(Button(self, "Add Profile", self.add_profile))
-            layout.addWidget(Button(self, "Rename", self.rename_profile))
-            layout.addWidget(Button(self, "Delete", self.delete_profile))
-            layout.addWidget(Button(self, "Import", self.import_profile))
-            layout.addWidget(Button(self, "Export", self.export_profile))
-            layout.addWidget(self.controller_combo)
-
-            self.setLayout(layout)
+            self.controller_combo.setToolTip(controller_label.toolTip())
+            controller_row.addWidget(controller_label)
+            controller_row.addWidget(self.controller_combo)
+            controller_row.addWidget(
+                _muted_label(
+                    "Icons and button names come from this controller layout; mappings are edited in Controls and Controller tabs.",
+                    self,
+                ),
+                1,
+            )
+            outer.addLayout(controller_row)
 
         def refresh_controllers(self) -> None:
-            controller_combo = self.controller_selection()
-            layout = self.layout()
-            if layout is None:
-                return
-            layout.replaceWidget(self.controller_combo, controller_combo)
-            self.controller_combo = controller_combo
+            combo = self.controller_selection()
+            combo.setToolTip(self.controller_combo.toolTip())
+            self.controller_row.replaceWidget(self.controller_combo, combo)
+            self.controller_combo.deleteLater()
+            self.controller_combo = combo
 
         def controller_selection(self) -> QComboBox:
             controller_combo = QComboBox(self)
@@ -389,7 +539,11 @@ class OptionsPage(QWidget):
             )
             if not (name and okay2):
                 return
-            new_profile = create_profile(old, name)
+            try:
+                new_profile = create_profile(old, name)
+            except FileExistsError as err:
+                showInfo(str(err))
+                return
             if new_profile is None:
                 return
             self.profiles.append(new_profile)
@@ -398,13 +552,15 @@ class OptionsPage(QWidget):
 
         def delete_profile(self) -> None:
             """Delete the current profile."""
-            if len(self.profiles) == 1:
+            if len(self.profiles) <= 1:
                 showInfo("You can't delete the last profile")
                 return
-            self.to_delete.append(self.profile.name)
             index = self.profile_combo.currentIndex()
+            self.to_delete.append(self.profile.name)
             del self.profiles[index]
             self.profile_combo.removeItem(index)
+            if self.profile_combo.count():
+                self.change_profile(self.profile_combo.currentIndex())
 
         def rename_profile(self) -> None:
             """Rename the current profile."""
@@ -412,7 +568,9 @@ class OptionsPage(QWidget):
             new_name, success = getText(
                 "Please enter a new profile name", self, title="New Name"
             )
-            if not success:
+            if not success or not new_name:
+                return
+            if new_name == old_name:
                 return
             self.profile_combo.setItemText(self.profile_combo.currentIndex(), new_name)
             self.profile.name = new_name
@@ -426,7 +584,7 @@ class OptionsPage(QWidget):
                 "Contanki Profiles (*.contanki)",
             )
             if filename and filename[0]:
-                with open(filename[0], "r") as file:
+                with open(filename[0], "r", encoding="utf8") as file:
                     profile = Profile.from_json(file.read())
                 if profile is None:
                     showInfo("Invalid profile")
@@ -442,8 +600,8 @@ class OptionsPage(QWidget):
                 f"{self.profile.name}.contanki",
                 "Contanki Profiles (*.contanki)",
             )
-            if filename:
-                with open(filename[0], "w") as file:
+            if filename and filename[0]:
+                with open(filename[0], "w", encoding="utf8") as file:
                     file.write(self.profile.to_json())
 
         def get_profile(self) -> Profile:
@@ -465,6 +623,8 @@ class OptionsPage(QWidget):
 
         def change_profile(self, index: int) -> None:
             """Changes the current profile."""
+            if index < 0 or index >= len(self.profiles):
+                return
             self.profile = self.profiles[index]
             self._change_profile(self.profile)
 
@@ -473,21 +633,29 @@ class OptionsPage(QWidget):
             for profile in self.profiles:
                 profile.save()
 
-    class CustomActions(QWidget):
+    class CustomActions(QGroupBox):
         """A widget allowing the user to modify custom actions."""
 
         def __init__(self, parent: ContankiConfig, actions: dict[str, str]) -> None:
-            super().__init__(parent)
-            layout = QGridLayout()
+            super().__init__("Custom shortcuts", parent)
+            layout = QGridLayout(self)
             self.get_profile = parent.get_profile
             self.config = parent.config
             self.reload = parent.reload
 
+            explanation = _muted_label(
+                "Create a named shortcut and assign it to any button like a normal action. "
+                "The shortcut is sent as a key press to the focused Anki element.",
+                self,
+            )
+            layout.addWidget(explanation, 0, 0, 1, 2)
+
             # Table
-            self.table = QTableWidget(len(actions), 2, parent)
+            self.table = QTableWidget(len(actions), 2, self)
             self.table.setColumnWidth(0, 150)
-            self.table.setColumnWidth(1, 100)
-            self.table.setHorizontalHeaderLabels(["Custom Action", "Shortcut"])
+            self.table.setColumnWidth(1, 110)
+            self.table.setHorizontalHeaderLabels(["Action name", "Keyboard shortcut"])
+            self.table.setMinimumHeight(170)
             hheader = self.table.horizontalHeader()
             if hheader is None:
                 raise RuntimeError(
@@ -504,18 +672,19 @@ class OptionsPage(QWidget):
             for row, (action, key_sequence) in enumerate(actions.items()):
                 self.table.setItem(row, 0, QTableWidgetItem(action, 0))
                 key_edit = QKeySequenceEdit(QKeySequence(key_sequence))
+                key_edit.setToolTip("Click and press the keyboard shortcut to send.")
                 self.key_edits.append(key_edit)
                 self.table.setCellWidget(row, 1, key_edit)
-            layout.addWidget(self.table, 0, 0, 1, 2)
+            layout.addWidget(self.table, 1, 0, 1, 2)
             qconnect(self.table.cellChanged, self.update_config)
 
             # Buttons
             add_button = Button(self, "Add", self.add_row)
+            add_button.setToolTip("Add a new custom shortcut row.")
             delete_button = Button(self, "Delete", self.remove_row)
-            layout.addWidget(add_button, 1, 0)
-            layout.addWidget(delete_button, 1, 1)
-
-            self.setLayout(layout)
+            delete_button.setToolTip("Remove the selected custom shortcut.")
+            layout.addWidget(add_button, 2, 0)
+            layout.addWidget(delete_button, 2, 1)
 
         def add_row(self):
             """Add a row for a new custom action."""
@@ -595,18 +764,24 @@ class OptionsPage(QWidget):
         """Lets the user select which flags are cycled when reviewing."""
 
         def __init__(self, parent: ContankiConfig):
-            super().__init__("Flags", parent)
+            super().__init__("Flags cycled by the Flag action", parent)
             self.config = parent.config
-            layout = QFormLayout(self)
-            self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
+            layout = QVBoxLayout(self)
+            layout.addWidget(
+                _muted_label(
+                    "Choose which flags are included when the Flag action cycles "
+                    "through flags during review.",
+                    self,
+                )
+            )
             self.checkboxes: list[QCheckBox] = list()
             for flag in mw.flags.all():
                 checkbox = QCheckBox(flag.label, self)
                 checkbox.setIcon(theme_manager.icon_from_resources(flag.icon))
                 checkbox.setChecked(flag.index in self.config["Flags"])
+                checkbox.setToolTip(f"Include {flag.label} when cycling flags.")
                 layout.addWidget(checkbox)
                 self.checkboxes.append(checkbox)
-            self.setLayout(layout)
 
             for checkbox in self.checkboxes:
                 qconnect(checkbox.stateChanged, self.update_flags)
@@ -624,6 +799,7 @@ class OptionsPage(QWidget):
 
         items = (
             "Unassigned",
+            "Focus",
             "Buttons",
             "Cursor Horizontal",
             "Cursor Vertical",
@@ -632,20 +808,27 @@ class OptionsPage(QWidget):
         )
 
         def __init__(self, parent: ContankiConfig) -> None:
-            super().__init__("Axis Roles", parent)
+            super().__init__("Stick and axis roles", parent)
             self.get_profile = parent.get_profile
             self.dropdowns: list[QComboBox] = list()
             self.update_controls_page = parent.update_controls_page
-            self.setAlignment(Alignment.AlignTop)
-            self._layout = QFormLayout(self)
-            self._layout.setFormAlignment(Alignment.AlignVCenter)
+            self._outer = QVBoxLayout(self)
+            self._layout = QFormLayout()
+            self._outer.addWidget(
+                _muted_label(
+                    "Focus: move the selection with the stick. Buttons: stick directions "
+                    "act as buttons. Cursor: virtual pointer fallback. Scroll: scroll the page. "
+                    "Invert reverses the axis direction.",
+                    self,
+                )
+            )
+            self._outer.addLayout(self._layout)
             self._layout.setFieldGrowthPolicy(
                 QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
             )
             self._layout.setLabelAlignment(
                 Alignment.AlignRight | Alignment.AlignVCenter
             )
-            self._layout.setSizeConstraint(QFormLayout.SizeConstraint.SetFixedSize)
             self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
             self.setup()
 
@@ -664,6 +847,12 @@ class OptionsPage(QWidget):
                 item = self._layout.takeAt(0)
                 if item.widget() is not None:
                     item.widget().deleteLater()
+                elif item.layout() is not None:
+                    sub = item.layout()
+                    while sub.count():
+                        child = sub.takeAt(0)
+                        if child.widget() is not None:
+                            child.widget().deleteLater()
             self.dropdowns.clear()
             profile = self.get_profile()
             for axis, name in profile.controller.axes.items():
@@ -673,23 +862,41 @@ class OptionsPage(QWidget):
                     QSizePolicy.Policy.MinimumExpanding,
                 )
                 dropdown.addItems(self.items)
-                dropdown.setCurrentText(profile.axes_bindings[axis])
+                for i, role in enumerate(self.items):
+                    dropdown.setItemData(
+                        i, AXIS_ROLE_HELP.get(role, ""), Qt.ItemDataRole.ToolTipRole
+                    )
+                current = profile.axes_bindings[axis]
+                dropdown.setCurrentText(current)
+                dropdown.setToolTip(AXIS_ROLE_HELP.get(current, ""))
                 qconnect(
                     dropdown.currentTextChanged,
                     partial(self.update_binding, axis),
+                )
+                qconnect(
+                    dropdown.currentTextChanged,
+                    lambda role, combo=dropdown: combo.setToolTip(
+                        AXIS_ROLE_HELP.get(role, "")
+                    ),
                 )
                 label = QLabel()
                 pixmap = get_button_icon(profile.controller, name)
                 label.setPixmap(
                     pixmap.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatio)
                 )
-                invert = QCheckBox("Invert")
+                label.setToolTip(f"{name} ({profile.controller.axes[axis]})")
+                name_label = QLabel(f"{axis}: {name}", self)
+                for widget in (label, name_label, dropdown):
+                    widget.setToolTip(f"{name} — {AXIS_ROLE_HELP.get(current, '')}")
+                invert = QCheckBox("Invert", self)
                 invert.setChecked(profile.invert_axis[axis])
+                invert.setToolTip("Reverse the direction of this axis.")
                 qconnect(
                     invert.stateChanged,
                     partial(self.update_invert_axis, axis),
                 )
                 sublayout = QVBoxLayout()
+                sublayout.addWidget(name_label)
                 sublayout.addWidget(dropdown)
                 sublayout.addWidget(invert)
                 sublayout.setSpacing(3)
@@ -703,28 +910,47 @@ class OptionsPage(QWidget):
         """Settings for the Quick Select radial menu."""
 
         def __init__(self, parent: ContankiConfig):
-            super().__init__("Quick Select", parent)
+            super().__init__("Quick Select behaviour", parent)
             self.get_profile = parent.get_profile
             self.config = parent.config
-            self._layout = QFormLayout(self)
+            self._layout = QVBoxLayout(self)
             self._checkboxes: dict[str, QCheckBox] = {}
+            self._layout.addWidget(
+                _muted_label(
+                    "Choose how the radial Quick Select menu is controlled. "
+                    "Pick the actions that appear in it on the Controls tab → Quick Select.",
+                    self,
+                )
+            )
             self.setup()
 
         def setup(self) -> None:
             """Setup the Quick Select settings."""
-            while self._layout.count():
-                item = self._layout.takeAt(0)
+            while self._layout.count() > 1:
+                item = self._layout.takeAt(1)
                 if item.widget() is not None:
                     item.widget().deleteLater()
+                elif item.layout() is not None:
+                    sub = item.layout()
+                    while sub.count():
+                        child = sub.takeAt(0)
+                        if child.widget() is not None:
+                            child.widget().deleteLater()
             self._checkboxes.clear()
             profile = self.get_profile()
             for option, value in profile.quick_select.items():
                 if option == "actions":
                     continue
-                checkbox = QCheckBox(self)
-                checkbox.setChecked(value)
+                description = QUICK_SELECT_HELP.get(option, "")
+                row = QHBoxLayout()
+                checkbox = QCheckBox(option, self)
+                checkbox.setChecked(bool(value))
+                checkbox.setToolTip(description)
+                checkbox.setStyleSheet("font-weight: 600;")
                 qconnect(checkbox.stateChanged, partial(self.update_option, option))
-                self._layout.addRow(option, checkbox)
+                row.addWidget(checkbox)
+                row.addWidget(_muted_label(description, self), 1)
+                self._layout.addLayout(row)
                 if (
                     option == "Select with Stick"
                     and not profile.controller.has_stick
@@ -734,6 +960,7 @@ class OptionsPage(QWidget):
                 ):
                     checkbox.setChecked(False)
                     checkbox.setEnabled(False)
+                    checkbox.setToolTip("Not supported by this controller.")
                 self._checkboxes[option] = checkbox
 
         def update_option(self, option: str, value: bool) -> None:
@@ -766,7 +993,6 @@ class ControlsPage(QTabWidget):
             for state, state_combos in self.combos.items()
             if state != "all"
             for index, combo in state_combos.items()
-            if index in state_combos
         ]
 
         all_bindings = {
@@ -781,18 +1007,24 @@ class ControlsPage(QTabWidget):
             if state == "review"
         }
 
+        for index, combo in self.combos.get("all", {}).items():
+            combo.setItemText(0, "Unassigned")
+            combo.setItemData(
+                0, "No action is assigned to this button.", Qt.ItemDataRole.ToolTipRole
+            )
         for state, i, combo in combos_iter:
-            inherited = ""
-            if action := all_bindings[i]:
-                inherited = action + " (inherited)"
-            if state in ("question", "answer") and (action := review_bindings[i]):
-                inherited = action + " (inherited)"
+            inherited = "Inherit: none"
+            if action := all_bindings.get(i, ""):
+                inherited = f"Inherit: {action}"
+            if state in ("question", "answer") and (action := review_bindings.get(i, "")):
+                inherited = f"Inherit: {action}"
             combo.setItemText(0, inherited)
+            combo.setItemData(0, "Use the inherited binding.", Qt.ItemDataRole.ToolTipRole)
 
     def update_tabs(self):
         """Redraws each tab to reflect the chosen options."""
         self.custom_actions = self.get_custom_actions()
-        for _ in self.tabs:
+        for _ in range(self.count()):
             self.removeTab(0)
         self.tabs.clear()
         self.combos.clear()
@@ -806,27 +1038,48 @@ class ControlsPage(QTabWidget):
         self.update_inheritance()
 
     def update_binding(self, state: State, button: int, action: str) -> None:
-        """Updates the binding for the given state, mod, and index."""
-        if "inherit" in action:
+        """Updates the binding for the given state and button index."""
+        if "inherit" in action.lower() or action.lower() in ("unassigned", "none"):
             action = ""
         self._update_binding(state, button, action)
 
     class ControlsTab(QWidget):
-        """Shows control binding options for a single state."""
+        """Shows control binding cards for a single state."""
 
         def __init__(self, parent: ControlsPage, state: State) -> None:
             super().__init__()
-            axes_bindings = parent.get_profile().axes_bindings
+            self.state = state
             self.combos: dict[int, QComboBox] = dict()
-            buttons = parent.get_profile().controller.buttons.copy()
+            profile = parent.get_profile()
+            controller = profile.controller
+            axes_bindings = profile.axes_bindings
 
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(6, 6, 6, 6)
+            outer.setSpacing(6)
+            header = _muted_label(STATE_HELP.get(state, ""), self)
+            outer.addWidget(header)
+
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            content = QWidget()
+            grid = QGridLayout(content)
+            grid.setSpacing(8)
+            grid.setAlignment(Alignment.AlignTop)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            scroll.setWidget(content)
+            outer.addWidget(scroll, 1)
+
+            buttons = controller.buttons.copy()
             buttons.update(
-                {
-                    index + 100: action
-                    for index, action in parent.get_profile().controller.axis_buttons.items()
-                }
+                {index + 100: action for index, action in controller.axis_buttons.items()}
             )
-            layout = QGridLayout(self)
+            choices = list(
+                dict.fromkeys(sorted(STATE_ACTIONS[state]) + list(parent.custom_actions))
+            )
+            current_bindings = profile.bindings
             col = 0
             row = 0
             for index, button in sorted(buttons.items()):
@@ -834,80 +1087,129 @@ class ControlsPage(QTabWidget):
                     axis = (index - 100) // 2
                     if axis not in axes_bindings or axes_bindings[axis] != "Buttons":
                         continue
-                icon = ButtonIcon(None, button, parent.get_profile().controller, index)
-                icon.setFixedSize(60, 60)
-                layout.addWidget(icon, row, col)
-                col += 1
-                combo = QComboBox()
-                choices = sorted(STATE_ACTIONS[state]) + parent.custom_actions
-                current = parent.get_profile().bindings[(state, index)]
-                if current and current not in choices:
-                    choices.append(current)
-                combo.addItems(choices)
+                card = QFrame(content)
+                card.setObjectName("bindingCard")
+                card.setStyleSheet(_card_style())
+                card_layout = QHBoxLayout(card)
+                card_layout.setContentsMargins(8, 6, 8, 6)
+                card_layout.setSpacing(10)
+                icon = ButtonIcon(card, button, controller, index)
+                icon.setFixedSize(48, 48)
+                icon.resizeEvent(None)
+                text_layout = QVBoxLayout()
+                text_layout.setSpacing(3)
+                name_label = QLabel(button or f"Button {index}", card)
+                name_label.setStyleSheet("font-weight: 600;")
+                combo = QComboBox(card)
+                card_choices = list(choices)
+                current = current_bindings[(state, index)]
+                if current and current not in card_choices:
+                    card_choices.append(current)
+                combo.addItems(card_choices)
+                for i, choice in enumerate(card_choices):
+                    combo.setItemData(
+                        i, ACTION_HELP.get(choice, ""), Qt.ItemDataRole.ToolTipRole
+                    )
                 combo.setCurrentText(current)
-                combo.setMaximumWidth(170)
-                combo.setFixedHeight(30)
+                combo.setToolTip(
+                    ACTION_HELP.get(current, "Select an action for this button.")
+                )
+                combo.setMaximumWidth(260)
                 qconnect(
                     combo.currentTextChanged,
                     partial(parent.update_binding, state, index),
                 )
-                layout.addWidget(combo, row, col)
+                qconnect(
+                    combo.currentTextChanged,
+                    lambda text, combo=combo: combo.setToolTip(ACTION_HELP.get(text, "")),
+                )
+                text_layout.addWidget(name_label)
+                text_layout.addWidget(combo)
+                card_layout.addWidget(icon)
+                card_layout.addLayout(text_layout, 1)
+                grid.addWidget(card, row, col)
+                self.combos[index] = combo
                 col += 1
-                if col == 6:
+                if col == 2:
                     col = 0
                     row += 1
-                self.combos[index] = combo
-            self.setLayout(layout)
 
     class QuickSelectActions(QWidget):
         """Contains checkboxes to add actions to quick select for a state."""
 
-        column_count = 4
+        column_count = 3
 
         def __init__(self, parent: ContankiConfig) -> None:
             super().__init__(parent)
             self.get_profile = parent.get_profile
             self.custom_actions = parent.get_custom_actions()
             layout = QVBoxLayout(self)
-            self.checkboxes: dict[State, list[QCheckBox]] = dict()
-            states: list[State] = ["deckBrowser", "overview", "review"]
-            for state in states:
-                layout.addWidget(self.setup_group(state))
-
-        def setup_group(self, state: State) -> QGroupBox:
-            """Adds all the checkboxes to the groupbox."""
-            group = QGroupBox(states[state], self)
-            combos = []
-            for action in QUICK_SELECT_ACTIONS[state] + self.custom_actions:
-                checkbox = QCheckBox(action, self)
-                checkbox.setChecked(
-                    action in self.get_profile().quick_select["actions"][state]
+            layout.setContentsMargins(6, 6, 6, 6)
+            layout.addWidget(
+                _muted_label(
+                    "Tick up to 8 actions for each screen. They appear in the radial "
+                    "Quick Select menu, opened by the Toggle/Show Quick Select action.",
+                    self,
                 )
+            )
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            content = QWidget()
+            content_layout = QVBoxLayout(content)
+            content_layout.setSpacing(10)
+            scroll.setWidget(content)
+            layout.addWidget(scroll, 1)
+            self.checkboxes: dict[State, list[QCheckBox]] = dict()
+            state_list: list[State] = ["deckBrowser", "overview", "review"]
+            for state in state_list:
+                content_layout.addWidget(self.setup_group(state, content))
+            content_layout.addStretch(1)
+
+        def setup_group(self, state: State, parent: QWidget) -> QGroupBox:
+            """Adds all the checkboxes to the groupbox."""
+            group = QGroupBox(states[state], parent)
+            combos = []
+            actions = list(
+                dict.fromkeys(QUICK_SELECT_ACTIONS[state] + list(self.custom_actions))
+            )
+            selected = self.get_profile().quick_select["actions"][state]
+            for action in actions:
+                checkbox = QCheckBox(action, group)
+                checkbox.setChecked(action in selected)
+                help_text = ACTION_HELP.get(action, "")
+                if help_text:
+                    checkbox.setToolTip(help_text)
                 qconnect(checkbox.stateChanged, partial(self.on_change, action, state))
                 combos.append(checkbox)
             self.checkboxes[state] = combos
-
-            if combos:
-                self.show()
-            else:
-                self.hide()
 
             layout = QGridLayout(group)
             for i, action_check in enumerate(combos):
                 layout.addWidget(
                     action_check, i // self.column_count, i % self.column_count
                 )
+            self._update_enabled(state)
             return group
+
+        def _update_enabled(self, state: State) -> None:
+            actions = self.get_profile().quick_select["actions"][state]
+            for combo in self.checkboxes[state]:
+                combo.setEnabled(len(actions) < 8 or combo.text() in actions)
 
         def on_change(self, action: str, state: State, checked: bool) -> None:
             """Updates the profile with actions to include in the quick select menu."""
             actions = self.get_profile().quick_select["actions"][state]
             if checked and action not in actions:
+                if len(actions) >= 8:
+                    sender = self.sender()
+                    if isinstance(sender, QCheckBox):
+                        sender.setChecked(False)
+                    return
                 actions.append(action)
             elif not checked and action in actions:
                 actions.remove(action)
-            for combo in self.checkboxes[state]:
-                combo.setEnabled(len(actions) < 8 or combo.text() in actions)
+            self._update_enabled(state)
 
 
 class ControllerPage(QWidget):
@@ -936,13 +1238,32 @@ class ControllerPage(QWidget):
         if controller_name in DEFAULT_CONTROLLERS:
             controller_name += " (Custom)"
         self.controller_name = QTextEdit(controller_name, self)
-        self.controller_name.setFixedHeight(30)
-        page_layout.addWidget(self.controller_name, 0, 0, 1, self.GRID_WIDTH - 3)
+        self.controller_name.setFixedHeight(32)
+        self.controller_name.setToolTip(
+            "Name saved for this custom controller layout. Change it to create your own copy."
+        )
+        contanki = getattr(self._parent, "contanki", None)
+        summary = (
+            f"Detected: {getattr(contanki, 'len_buttons', '?')} buttons, "
+            f"{getattr(contanki, 'len_axes', '?')} axes.\n"
+            "If a physical button behaves like a different symbol, pick the correct "
+            "name from its dropdown (the icon flashes when you press the button)."
+        )
+        name_box = QVBoxLayout()
+        name_box.setSpacing(3)
+        name_box.addWidget(self.controller_name)
+        name_box.addWidget(_muted_label(summary, self))
+        name_widget = QWidget()
+        name_widget.setLayout(name_box)
+        page_layout.addWidget(name_widget, 0, 0, 1, self.GRID_WIDTH - 3)
         self.save_button = Button(self, "Save", self.save)
+        self.save_button.setToolTip("Save this controller layout as a custom controller.")
         layout.addWidget(self.save_button)
         self.delete_button = Button(self, "Delete", self.delete)
+        self.delete_button.setToolTip("Delete the saved custom controller layout.")
         layout.addWidget(self.delete_button)
         self.reset_button = Button(self, "Reset", self._parent.reload)
+        self.reset_button.setToolTip("Discard unsaved mapping changes.")
         layout.addWidget(self.reset_button)
         widget = QWidget()
         widget.setLayout(layout)
@@ -1055,6 +1376,10 @@ class ControllerPage(QWidget):
                     i,
                     QIcon(get_button_icon(self._parent.controller, self.itemText(i))),
                 )
+            self.setToolTip(
+                "Assign the name of this physical button/axis. The flashing icon shows "
+                "the input currently pressed on your controller."
+            )
             self.currentIndexChanged.connect(self.update_control)
             self.update_control()
 

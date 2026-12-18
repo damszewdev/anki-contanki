@@ -131,6 +131,7 @@ class OverlayItem(QWidget):
 
     def __init__(self, button: int, profile: Profile, on_left=True, is_large=False):
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.button = button
         button_name = (
             profile.controller.buttons[button]

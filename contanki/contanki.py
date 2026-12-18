@@ -20,8 +20,10 @@ from .funcs import (
     get_state,
     move_mouse_build,
     scroll_build,
+    focus_move,
 )
 from .utils import State, get_file, DEBUG, dbg
+import time
 from .overlay import ControlsOverlay
 from .controller import identify_controller
 from .profile import (
@@ -74,6 +76,7 @@ class Contanki(AnkiWebView):
         gui_hooks.profile_did_open.append(self.resume)
         self.resume()
         self.profile = None
+        self._focus_repeat: dict[int, float] = {}
 
         if DEBUG:
             self.mock_item = QAction("Mock Controller", mw)
@@ -216,10 +219,12 @@ class Contanki(AnkiWebView):
         self, input_buttons: str, input_axes: str
     ) -> tuple[list[bool], list[float]]:
         """Parses the controller inputs"""
-        buttons = [button == "true" for button in input_buttons.split(",")]
-        axes = [float(axis) for axis in input_axes.split(",")]
+        buttons = [button == "true" for button in input_buttons.split(",") if button]
+        axes = [float(axis) for axis in input_axes.split(",") if axis]
         while len(self.buttons) < len(buttons):
             self.buttons.append(buttons[len(self.buttons)])
+        while len(self.axes) < len(axes):
+            self.axes.append(False)
         self.controller_specific_fixes(buttons, axes)
         return buttons, axes
 
@@ -228,9 +233,12 @@ class Contanki(AnkiWebView):
         assert self.profile is not None
         if (
             self.profile.controller.parent == "8BitDo Zero (X Input)"
+            and len(axes) > 3
             and any(axes)
             and not any(buttons[12:16])
         ):
+            while len(buttons) < 16:
+                buttons.append(False)
             buttons[12] = axes[1] < -0.5 or axes[3] < -0.5
             buttons[13] = axes[1] > 0.5 or axes[3] > 0.5
             buttons[14] = axes[0] < -0.5 or axes[2] < -0.5
@@ -249,6 +257,8 @@ class Contanki(AnkiWebView):
     ) -> None:
         """Handles the polling of the controller when in the config dialog"""
         for i, value in enumerate(axes):
+            if i >= len(self.axes):
+                self.axes.append(False)
             pressed = abs(value) > 0.5
             if pressed != self.axes[i]:
                 changed.append((i + 200, pressed))
@@ -272,12 +282,14 @@ class Contanki(AnkiWebView):
         if not self.quick_select.is_shown:
             return
 
+        dpad = self.profile.controller.dpad_buttons
         if (
             self.quick_select.settings["Select with D-Pad"]
-            and self.profile.controller.dpad_buttons is not None
-            and any(buttons[index] for index in self.profile.controller.dpad_buttons)
+            and dpad is not None
+            and len(buttons) > max(dpad)
+            and any(buttons[index] for index in dpad)
         ):
-            up, down, left, right = self.profile.controller.dpad_buttons
+            up, down, left, right = dpad
             dpad_status = buttons[up], buttons[down], buttons[left], buttons[right]
             self.quick_select.dpad_select(state, dpad_status)
             for index in self.profile.controller.dpad_buttons:
@@ -371,7 +383,25 @@ class Contanki(AnkiWebView):
             if axis not in self.profile.axes_bindings:
                 continue
             action = self.profile.axes_bindings[axis]
-            if action == "Buttons":
+            if action == "Focus":
+                signed = -value if self.profile.invert_axis[axis] else value
+                if abs(signed) > 0.55:
+                    now = time.monotonic()
+                    last = self._focus_repeat.get(axis)
+                    if last is None or now - last >= 0.35:
+                        self._focus_repeat[axis] = now
+                        name = self.profile.controller.axes[axis].lower()
+                        vertical = "vertical" in name or (
+                            "horizontal" not in name and axis % 2 == 1
+                        )
+                        if vertical:
+                            direction = "down" if signed > 0 else "up"
+                        else:
+                            direction = "right" if signed > 0 else "left"
+                        focus_move(direction)
+                else:
+                    self._focus_repeat.pop(axis, None)
+            elif action == "Buttons":
                 if abs(value) > 0.5 and not self.axes[axis]:
                     self.do_action(state, axis * 2 + (value > 0) + 100)
                 self.axes[axis] = abs(value) > 0.5

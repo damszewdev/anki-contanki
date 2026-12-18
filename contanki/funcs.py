@@ -10,6 +10,7 @@ from os.path import dirname, abspath
 
 from aqt.deckoptions import display_options_for_deck_id
 from aqt.qt import (
+    QApplication,
     QCoreApplication,
     QKeySequence,
     QMouseEvent,
@@ -18,7 +19,6 @@ from aqt.qt import (
     QPointF,
     Qt,
 )
-from aqt.qt import QKeyEvent as QKE
 from aqt.utils import current_window, tooltip, supportText
 from anki.decks import DeckId
 
@@ -33,8 +33,10 @@ except ImportError:
 
 from .utils import State
 from .pointer import active_webview, is_wayland, wayland_pointer
+from .navigation import navigator
 
 from aqt import mw as _mw
+from PyQt6.QtTest import QTest
 
 assert _mw is not None
 mw = _mw
@@ -168,9 +170,16 @@ def get_custom_actions() -> dict[str, partial[None]]:
 
 
 def key_press(key: Qt.Key, mod=NoMod) -> None:
-    """Simulates a key press and release."""
-    QCoreApplication.sendEvent(mw.app.focusObject(), QKE(QKE.Type.KeyPress, key, mod))
-    QCoreApplication.sendEvent(mw.app.focusObject(), QKE(QKE.Type.KeyRelease, key, mod))
+    """Simulates a key press and release on the focused Anki element."""
+    target = QApplication.focusWidget() or QCoreApplication.focusObject() or mw
+    if target is None:
+        return
+    if not isinstance(key, Qt.Key):
+        try:
+            key = Qt.Key(key)
+        except (TypeError, ValueError):
+            return
+    QTest.keyClick(target, key, mod)
 
 
 def focus_main_window() -> None:
@@ -180,11 +189,27 @@ def focus_main_window() -> None:
     mw.web.setFocus()
 
 
+def focus_move(direction: str) -> None:
+    """Moves the on-screen selection in a direction or linearly."""
+    navigator().move(direction)
+
+
+def activate_focused(fallback: Any = None) -> bool:
+    """Activates the currently selected webview or Qt element, if any."""
+    return navigator().activate(fallback)
+
+
 def select() -> None:
-    """Clicks the selected webview UI element"""
-    view = active_webview()
-    if view is not None:
-        view.eval("document.activeElement.click()")
+    """Activates the selected element or clicks the focused webview element."""
+
+    def fallback() -> None:
+        view = active_webview()
+        if view is not None:
+            view.eval("document.activeElement.click()")
+
+    if activate_focused(fallback):
+        return
+    fallback()
 
 
 def tab(value: float = 1) -> None:
@@ -322,13 +347,22 @@ def click_release(button=LeftButton, mod=NoMod) -> None:
 
 
 def on_enter() -> None:
-    """Simulates pressing the enter button."""
-    if mw.state == "deckBrowser" or mw.state == "overview":
-        select()
-    elif mw.state == "review":
-        mw.reviewer.onEnterKey()
-    else:
-        key_press(Qt.Key.Key_Enter)
+    """Activates the focused/selected element, with Anki's Enter fallback."""
+
+    def fallback() -> None:
+        if mw.state == "deckBrowser" or mw.state == "overview":
+            select()
+        elif mw.state == "review":
+            if mw.reviewer.state == "question":
+                mw.reviewer.onEnterKey()
+            else:
+                mw.reviewer._answerCard(3)
+        else:
+            key_press(Qt.Key.Key_Enter)
+
+    if activate_focused(fallback):
+        return
+    fallback()
 
 
 @for_states(["deckBrowser", "overview", "question", "answer"])

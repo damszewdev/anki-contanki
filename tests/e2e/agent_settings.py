@@ -56,6 +56,14 @@ def modify() -> None:
         combo.setCurrentText("Sync")
         quick = dialog.options_page.quick_select._checkboxes["Select with D-Pad"]
         quick.setChecked(False)
+        state["ui_help"] = bool(
+            options["Cursor Speed"].toolTip()
+            and options["Stick Deadzone"].toolTip()
+            and options["Overlays Always On"].toolTip()
+            and quick.toolTip()
+            and combo.toolTip()
+            and dialog.options_page.axis_roles.dropdowns[0].toolTip()
+        )
         dialog.save()
         QTimer.singleShot(500, verify)
     except Exception:
@@ -72,11 +80,13 @@ def verify() -> None:
         assert config["Stick Deadzone"] == 7
         assert profile.get("deckBrowser", 0) == "Sync"
         assert profile.quick_select["Select with D-Pad"] is False
+        assert state.get("ui_help")
         log("PASS saved settings and bindings", json.dumps({
             "cursor_speed": config["Cursor Speed"],
             "deadzone": config["Stick Deadzone"],
             "binding": profile.get("deckBrowser", 0),
             "quick_select_dpad": profile.quick_select["Select with D-Pad"],
+            "ui_help": state.get("ui_help"),
         }))
         restore()
     except Exception:

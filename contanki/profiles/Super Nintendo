@@ -47,11 +47,16 @@
             "5": "",
             "8": "Undo",
             "9": "",
-            "100": "Back",
-            "101": "Forward",
+            "100": "Focus Left",
+            "101": "Focus Right",
             "6": "",
             "7": "",
-            "12": "Sync"
+            "12": "Focus Up",
+            "13": "Focus Down",
+            "14": "Focus Left",
+            "15": "Focus Right",
+            "102": "Focus Up",
+            "103": "Focus Down"
         },
         "review": {
             "0": "",
@@ -63,9 +68,7 @@
             "8": "",
             "9": "",
             "6": "",
-            "7": "",
-            "103": "Replay Audio",
-            "102": "Flag"
+            "7": ""
         },
         "question": {
             "0": "",
@@ -100,8 +103,6 @@
             "5": "",
             "8": "",
             "9": "Expand/Collapse",
-            "102": "Previous Deck",
-            "103": "Next Deck",
             "6": "",
             "7": ""
         },
@@ -128,10 +129,7 @@
             "9": "",
             "6": "",
             "7": "",
-            "102": "Scroll Up",
-            "103": "Scroll Down",
-            "11": "Select",
-            "12": "Escape"
+            "11": "Select"
         }
     },
     "controller": "Super Nintendo",
